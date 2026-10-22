@@ -28,6 +28,14 @@ SHOULDER_HEIGHT = 0.29      # m, shoulder joints above the origin
 SHOULDER_WIDTH = 0.20       # m, between the two shoulder joints (y = +-0.10)
 ARM_REACH = 0.53            # m, shoulder joint to palm centre, arm stretched
 
+# G1's legs while standing (the balance controller bends the knees). Used by the collision check and
+# the 3D model instead of straight legs: the thighs sit further forward. Never commanded. Measured
+# 2026-10-22 (both legs averaged, mirrored). Order per leg: hip pitch, hip roll, hip yaw, knee,
+# ankle pitch, ankle roll. VERIFY.
+LEG_JOINT_SUFFIXES = ("hip_pitch", "hip_roll", "hip_yaw", "knee", "ankle_pitch", "ankle_roll")
+STANDING_LEGS = {"left": [-0.352, -0.019, 0.018, 0.62, -0.312, 0.016],
+                 "right": [-0.352, 0.019, -0.018, 0.62, -0.312, -0.016]}
+
 TCP_OFFSET = [0.12, 0.0, 0.0]          # m, wrist_yaw_link -> Inspire palm center. VERIFY
 HAND_CAPSULE_RADIUS = 0.045            # m, collision capsule for the Inspire hand. VERIFY
 HAND_CAPSULE_LENGTH = 0.14             # m, along the hand (+x of wrist_yaw_link). VERIFY

@@ -1,7 +1,7 @@
 """Self-collision checking for the G1 arms (detection only, no planning).
 
 The full 29-DoF model with the URDF collision geometry, plus one capsule per wrist for the Inspire hand
-(the URDF has no hand). Legs and waist are held at zero. A pose is rejected when an arm or hand comes
+(the URDF has no hand). Legs at G1's standing angles (config.STANDING_LEGS), waist at zero. A pose is rejected when an arm or hand comes
 within COLLISION_MARGIN of the body (or of an optional ENV_BOXES box).
 """
 from typing import Dict, List, Optional, Sequence, Tuple
@@ -21,7 +21,11 @@ HAND_SUFFIX = "_inspire_hand"
 
 
 def _q_full(model: pin.Model, q_arms: Dict[str, Sequence[float]]) -> np.ndarray:
+    """Full configuration: the given arms, G1's standing legs, waist at zero."""
     q = pin.neutral(model)
+    for side, vals in config.STANDING_LEGS.items():
+        for suffix, v in zip(config.LEG_JOINT_SUFFIXES, vals):
+            q[model.joints[model.getJointId(f"{side}_{suffix}_joint")].idx_q] = v
     for side, vals in q_arms.items():
         for name, v in zip(g1_core.arm_joint_names(side), vals):
             q[model.joints[model.getJointId(name)].idx_q] = v
@@ -50,7 +54,7 @@ class CollisionChecker:
         self.geom.addAllCollisionPairs()
         data = self.model.createData()
         gdata = pin.GeometryData(self.geom)
-        q0 = pin.neutral(self.model)
+        q0 = _q_full(self.model, {})              # neutral arms, standing legs
         pin.updateGeometryPlacements(self.model, data, self.geom, gdata, q0)
 
         keep = []

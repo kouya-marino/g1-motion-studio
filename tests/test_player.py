@@ -193,7 +193,8 @@ def test_run_streams_state_for_the_live_view(seq):
     clock = Clock()
     io = FakeIO(clock, _measured(seq))
     io.waist = lambda: np.array([0.01, 0.0, -0.02])
-    io._state = object()
+    from types import SimpleNamespace
+    io._state = SimpleNamespace(motor_state=[SimpleNamespace(q=0.1 * (i % 3)) for i in range(35)])
     got = []
     p = player.Player(io, now=clock.now, sleep=clock.sleep, log=lambda *_: None, state_out=got.append)
     p.run(seq, _measured(seq))
@@ -201,6 +202,7 @@ def test_run_streams_state_for_the_live_view(seq):
     expected = clock.t / player.STATE_PERIOD
     assert 0.8 * expected < len(got) <= expected + 2          # ~20 Hz
     assert got[0]["waist"] == [0.01, 0.0, -0.02] and len(got[0]["right"]) == 7
+    assert len(got[0]["legs"]["left"]) == 6 and len(got[0]["legs"]["right"]) == 6
 
 
 def test_closed_editor_pipe_aborts_and_still_releases(seq, monkeypatch):

@@ -134,6 +134,8 @@ class Studio:
         q_prev, _ = self.end_pose()
         self._commit(self.intents + [Intent(name, "line", duration, q_prev, dict(hands_end), arm, target)])
 
+    PICK_TIME_SCALES = (1.0, 1.5, 2.0)
+
     @staticmethod
     def _approach_offset(arm: str, approach: str, dist: float) -> np.ndarray:
         """Pre-grasp position relative to the object: the hand comes in along the approach."""
@@ -160,17 +162,25 @@ class Studio:
         q_pre[arm] = q_pre_arm
         opened = dict(hands_prev, **{arm: 1.0})
         closed = dict(hands_prev, **{arm: 0.0})
-        new = [
-            Intent("pre-grasp", "joint", 1.5, q_pre, opened),
-            Intent("approach", "line", 2.0, q_pre, opened, arm, pin.SE3(rotation, obj)),
-            Intent("grasp", "joint", 1.0, None, closed),            # end filled after approach
-            Intent("lift", "line", 1.0, None, closed, arm, pin.SE3(rotation, obj + [0.0, 0.0, lift])),
-        ]
-        # grasp holds the approach's end pose: build in two passes
-        built = self.rebuild(self.intents + new[:2])
-        new[2].end = {s: np.array(built[-1].built["traj"][s][-1]) for s in config.SIDES}
-        new[3].end = _copy_q(new[2].end)
-        self._commit(self.intents + new)
+        # Near the edge of the workspace the default timing can exceed MAX_JOINT_SPEED: take more time
+        # (1.5x, then 2x) before refusing. Only the timing changes, never the path.
+        for k, scale in enumerate(self.PICK_TIME_SCALES):
+            new = [
+                Intent("pre-grasp", "joint", 1.5 * scale, q_pre, opened),
+                Intent("approach", "line", 2.0 * scale, q_pre, opened, arm, pin.SE3(rotation, obj)),
+                Intent("grasp", "joint", 1.0, None, closed),            # end filled after approach
+                Intent("lift", "line", 1.0 * scale, None, closed, arm, pin.SE3(rotation, obj + [0.0, 0.0, lift])),
+            ]
+            try:
+                # grasp holds the approach's end pose: build in two passes
+                built = self.rebuild(self.intents + new[:2])
+                new[2].end = {s: np.array(built[-1].built["traj"][s][-1]) for s in config.SIDES}
+                new[3].end = _copy_q(new[2].end)
+                self._commit(self.intents + new)
+                return
+            except StepError as e:
+                if "too fast" not in str(e) or k == len(self.PICK_TIME_SCALES) - 1:
+                    raise
 
     def hand_rotation(self, side: str, approach: str) -> np.ndarray:
         """Hand orientation for an approach direction: the hand (wrist +x) points along the motion.
@@ -693,11 +703,20 @@ class EditorApp:
                 self._say(str(e))
             self._refresh_list()
 
+    def _legs_into(self, q_full: np.ndarray, legs: Optional[Dict[str, List[float]]] = None) -> None:
+        legs = legs or config.STANDING_LEGS
+        for s in config.SIDES:
+            for suffix, v in zip(config.LEG_JOINT_SUFFIXES, legs[s]):
+                name = f"{s}_{suffix}_joint"
+                if name in self.urdf_names:
+                    q_full[self.urdf_names.index(name)] = v
+
     def _refresh(self, move_gizmo: bool = False):
         """Model, capsules, markers, sliders and collision tint from self.q."""
         if self._robot_view:
             return                               # the model shows the real robot right now
         q_full = np.zeros(len(self.urdf_names))
+        self._legs_into(q_full)
         for s in config.SIDES:
             for name, v in zip(gc.arm_joint_names(s), self.q[s]):
                 if name in self.urdf_names:
@@ -973,6 +992,7 @@ class EditorApp:
             for name, v in zip(gc.arm_joint_names(s), state[s]):
                 if name in self.urdf_names:
                     q_full[self.urdf_names.index(name)] = v
+        self._legs_into(q_full, state.get("legs"))
         for name, v in zip(("waist_yaw_joint", "waist_roll_joint", "waist_pitch_joint"), state.get("waist", [])):
             if name in self.urdf_names:
                 q_full[self.urdf_names.index(name)] = v

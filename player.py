@@ -104,6 +104,9 @@ def state_dict(io, arms) -> dict:
     d = {s: [round(float(v), 4) for v in arms[s]] for s in config.SIDES}
     if hasattr(io, "waist") and getattr(io, "_state", None) is not None:
         d["waist"] = [round(float(v), 4) for v in io.waist()]
+        ms = io._state.motor_state                     # legs, for the editor's live 3D view only
+        d["legs"] = {"left": [round(float(ms[i].q), 4) for i in range(0, 6)],
+                     "right": [round(float(ms[i].q), 4) for i in range(6, 12)]}
     return d
 
 
