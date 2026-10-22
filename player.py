@@ -13,6 +13,7 @@ play -> hold 1 s -> back to the measured pose (unless --no-return) -> ALWAYS wei
 RELEASE_RAMP_S holding the last command (finally, Ctrl+C, SIGTERM, abort).
 """
 import argparse
+import json
 import signal
 import subprocess
 import sys
@@ -222,7 +223,7 @@ def uses_hands(seq: dict) -> bool:
 
 def main(argv=None) -> int:
     ap = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
-    ap.add_argument("file")
+    ap.add_argument("file", nargs="?", help="sequence to play (not needed with --read-pose)")
     ap.add_argument("--iface", default="eth0", help="interface holding 192.168.123.164 (see `ip addr`)")
     ap.add_argument("--sim", action="store_true", help="unitree_mujoco: domain 1, lo, rt/lowcmd, no hands")
     ap.add_argument("--no-hands", action="store_true")
@@ -231,7 +232,22 @@ def main(argv=None) -> int:
     ap.add_argument("--speed", type=float, default=1.0, help=f"{config.SPEED_MIN} .. {config.SPEED_MAX}")
     ap.add_argument("--force-start", action="store_true",
                     help=f"allow a start offset above {config.MAX_START_OFFSET_DEG} deg")
+    ap.add_argument("--yes", action="store_true",
+                    help="start without the Enter prompt (the editor confirms with a typed PLAY instead)")
+    ap.add_argument("--read-pose", action="store_true",
+                    help="print the measured arm angles as JSON and exit (read-only)")
     args = ap.parse_args(argv)
+
+    if args.read_pose:
+        io = RobotIO(args.iface, sim=args.sim)
+        q = wait_lowstate(io)
+        if q is None:
+            print(f"no rt/lowstate within {config.LOWSTATE_FIRST_TIMEOUT:.0f} s on {args.iface}")
+            return 2
+        print("POSE " + json.dumps({s: [round(float(v), 5) for v in q[s]] for s in config.SIDES}))
+        return 0
+    if not args.file:
+        ap.error("a sequence file is required")
 
     if not config.SPEED_MIN <= args.speed <= config.SPEED_MAX:
         print(f"--speed must be between {config.SPEED_MIN} and {config.SPEED_MAX}")
@@ -279,7 +295,8 @@ def main(argv=None) -> int:
             print(f"hands not answering ({e}); fit/check them or pass --no-hands")
             return 2
 
-    input("Ready. Unitree remote in hand, 1 m clear around the arms. Press Enter to start (Ctrl+C aborts).")
+    if not args.yes:
+        input("Ready. Unitree remote in hand, 1 m clear around the arms. Press Enter to start (Ctrl+C aborts).")
 
     def on_term(signum, frame):
         raise Abort("SIGTERM")

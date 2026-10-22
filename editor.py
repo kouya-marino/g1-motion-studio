@@ -10,8 +10,12 @@ Each step keeps its *intent* (end pose, or arm + target for a line step, duratio
 dense trajectories are rebuilt from the intents, so reordering or editing never breaks continuity.
 """
 import copy
+import json
 import os
 import re
+import signal
+import subprocess
+import sys
 import threading
 import time
 from dataclasses import dataclass, field
@@ -230,6 +234,80 @@ class Studio:
         return float(sum(it.duration for it in self.intents))
 
 
+# ── Robot: player.py as a separate process ───────────────────────────────────────────────────────
+
+RUN_FILE = os.path.join(config.SEQUENCE_DIR, ".robot_run.json")   # not loadable by name (dot)
+PLAYER = os.path.join(config.HERE, "player.py")
+
+
+class RobotRunner:
+    """Runs player.py in its own process (the editor itself never talks to the motors).
+
+    stop() sends SIGINT: the player then releases the arms over RELEASE_RAMP_S, exactly as Ctrl+C.
+    A run starts with --yes (the GUI asked for a typed PLAY) and only after a dry run of the very same
+    file and options succeeded (`dry_ok_for`)."""
+
+    def __init__(self, on_line, player: str = PLAYER):
+        self.on_line, self.player = on_line, player
+        self.proc: Optional[subprocess.Popen] = None
+        self.dry_ok_for: Optional[str] = None
+
+    @property
+    def busy(self) -> bool:
+        return self.proc is not None and self.proc.poll() is None
+
+    def _spawn(self, args: List[str], on_done=None) -> None:
+        if self.busy:
+            raise StepError("the player is already running")
+        self.proc = subprocess.Popen([sys.executable, "-u", self.player] + args, cwd=config.HERE,
+                                     stdout=subprocess.PIPE, stderr=subprocess.STDOUT, text=True,
+                                     start_new_session=True)    # Ctrl+C in the editor's terminal
+                                                                # does not reach it; stop() does
+        proc = self.proc
+
+        def pump():
+            out = []
+            for line in proc.stdout:
+                line = line.rstrip()
+                if line and "UserWarning" not in line and not line.startswith("  self.geom"):
+                    out.append(line)
+                    self.on_line(line)
+            code = proc.wait()
+            if on_done:
+                on_done(code, out)
+        threading.Thread(target=pump, daemon=True).start()
+
+    def dry_run(self, sig: str, args: List[str], on_done) -> None:
+        self.dry_ok_for = None
+
+        def done(code, out):
+            if code == 0 and any("dry run: nothing sent" in l for l in out):
+                self.dry_ok_for = sig
+            on_done(code, out)
+        self._spawn(args + ["--dry-run"], done)
+
+    def play(self, sig: str, args: List[str], on_done) -> None:
+        if self.dry_ok_for != sig:
+            raise StepError("run the dry run first (the sequence or options changed since)")
+        self.dry_ok_for = None              # every real run needs a fresh dry run
+        self._spawn(args + ["--yes"], lambda code, out: on_done(code, out))
+
+    def read_pose(self, iface: str, on_done) -> None:
+        def done(code, out):
+            pose = None
+            for l in out:
+                if l.startswith("POSE "):
+                    pose = json.loads(l[5:])
+            on_done(pose, out)
+        self._spawn(["--read-pose", "--iface", iface], done)
+
+    def stop(self) -> bool:
+        if self.busy:
+            os.killpg(self.proc.pid, signal.SIGINT)
+            return True
+        return False
+
+
 # ── GUI ──────────────────────────────────────────────────────────────────────────────────────────
 
 class EditorApp:
@@ -271,6 +349,9 @@ class EditorApp:
                                                           visible=False)
         self.gizmo = self.server.scene.add_transform_controls("/target", scale=0.15)
         self.server.on_client_connect(self._on_client)
+        self.server.on_client_disconnect(self._on_client_gone)
+        self.robot_log: List[str] = []
+        self.runner = RobotRunner(self._robot_line)
         self._build_gui()
         self._refresh(move_gizmo=True)
 
@@ -279,6 +360,11 @@ class EditorApp:
         """Start each browser close to the arms, looking at the workspace in front of the chest."""
         client.camera.position = (1.1, -0.9, 0.55)
         client.camera.look_at = (0.15, -0.05, 0.05)
+
+    def _on_client_gone(self, _client):
+        """Nobody is watching any more (Wi-Fi drop, tab closed): stop a robot run, arms released."""
+        if not self.server.get_clients() and self.runner.stop():
+            self._robot_line("browser disconnected: stopping the robot run (arms released smoothly)")
 
     # ── GUI layout ──
     def _build_gui(self):
@@ -318,6 +404,18 @@ class EditorApp:
             self.file_name = g.add_text("File name", "example_pick")
             self.save_btn = g.add_button("Save")
             self.load_btn = g.add_button("Load")
+        with g.add_folder("Robot"):
+            g.add_markdown("Plays the current sequence on G1 with `player.py` (stop **g1-armserver** first). "
+                           "Dry run, then Play; **STOP** releases the arms smoothly.")
+            self.iface = g.add_text("DDS interface", "eth0")
+            self.speed = g.add_slider("Speed", config.SPEED_MIN, config.SPEED_MAX, 0.05, config.SPEED_MIN)
+            self.use_hands = g.add_checkbox("Use hands", False)
+            self.ret = g.add_checkbox("Return to start", True)
+            self.pose_btn = g.add_button("Use robot pose as home")
+            self.dry_btn = g.add_button("Dry run")
+            self.run_btn = g.add_button("Play on robot", color="orange", disabled=True)
+            self.stop_btn = g.add_button("STOP", color="red")
+            self.robot_md = g.add_markdown("_idle_")
         self.status = g.add_text("Status", "ready", disabled=True)
 
         self.arm_dd.on_update(lambda _: self._on_arm())
@@ -339,6 +437,12 @@ class EditorApp:
         self.save_btn.on_click(lambda _: self._guard(
             lambda: self._say(f"saved {self.studio.save(self.file_name.value)}"), None))
         self.load_btn.on_click(lambda _: self._guard(self._on_load, None))
+        self.pose_btn.on_click(lambda _: self._on_robot_pose())
+        self.dry_btn.on_click(lambda _: self._on_dry_run())
+        self.run_btn.on_click(lambda ev: self._on_play_robot(ev.client))
+        self.stop_btn.on_click(lambda _: self._on_stop())
+        for h in (self.speed, self.use_hands, self.ret, self.iface):
+            h.on_update(lambda _: self._invalidate_dry())
 
     # ── helpers ──
     def _say(self, msg: str):
@@ -389,6 +493,7 @@ class EditorApp:
             self._say(f"collision: {hit}")
 
     def _refresh_list(self):
+        self._invalidate_dry()
         lines = []
         for i, it in enumerate(self.studio.intents, start=1):
             hands = " ".join(f"{s[0].upper()}:{'open' if it.hand_end[s] >= 0.5 else 'closed'}" for s in config.SIDES)
@@ -500,10 +605,123 @@ class EditorApp:
             self._refresh(move_gizmo=True)
             self._playing = False
 
+    # ── robot ──
+    def _robot_line(self, line: str):
+        self.robot_log = (self.robot_log + [line])[-12:]
+        self.robot_md.content = "```\n" + "\n".join(self.robot_log) + "\n```"
+
+    def _invalidate_dry(self):
+        if getattr(self, "runner", None) is not None and self.runner.dry_ok_for is not None:
+            if self.runner.dry_ok_for != self._run_signature():
+                self.runner.dry_ok_for = None
+        if hasattr(self, "run_btn"):
+            self.run_btn.disabled = self.runner.dry_ok_for is None or self.runner.busy
+
+    def _run_args(self) -> List[str]:
+        args = [RUN_FILE, "--iface", self.iface.value.strip() or "eth0", "--speed", f"{float(self.speed.value):.2f}"]
+        if not self.use_hands.value:
+            args.append("--no-hands")
+        if not self.ret.value:
+            args.append("--no-return")
+        return args
+
+    def _run_signature(self) -> str:
+        try:
+            seq = self.studio.to_sequence()
+        except StepError:
+            return ""
+        seq = dict(seq, created="")
+        return json.dumps([seq["home"], seq["steps"], self._run_args()], sort_keys=True)
+
+    def _on_dry_run(self):
+        try:
+            with self.lock:
+                seq = self.studio.to_sequence()
+                sq.save(seq, RUN_FILE)
+                sig = self._run_signature()
+            self.robot_log = []
+            self._robot_line("dry run ...")
+            self.run_btn.disabled = True
+            self.runner.dry_run(sig, self._run_args(), lambda code, out: self._after_dry(code))
+        except (StepError, sq.SequenceError) as e:
+            self._say(str(e))
+
+    def _after_dry(self, code: int):
+        ok = self.runner.dry_ok_for is not None
+        self.run_btn.disabled = not ok
+        self._say("dry run OK: Play on robot is enabled" if ok else "dry run refused: see the Robot log")
+
+    def _on_play_robot(self, client):
+        if self.runner.dry_ok_for != self._run_signature():
+            self._say("run the dry run first (the sequence or options changed since)")
+            self.run_btn.disabled = True
+            return
+        with client.gui.add_modal("Play on the real robot?") as modal:
+            client.gui.add_markdown(
+                f"Speed **{float(self.speed.value):.2f}**, hands **{'on' if self.use_hands.value else 'off'}**, "
+                f"{'returns to start' if self.ret.value else 'stays at the end'}.\n\n"
+                "- Unitree **remote in hand**\n- **1 m clear** around the arms\n"
+                "- **g1-armserver stopped**, no WebApp arm actions\n\nType **PLAY** to start.")
+            word = client.gui.add_text("Type PLAY", "")
+            go = client.gui.add_button("Start", color="orange")
+            cancel = client.gui.add_button("Cancel")
+
+            @go.on_click
+            def _(_ev):
+                if word.value.strip() != "PLAY":
+                    word.value = ""
+                    return
+                modal.close()
+                try:
+                    self.robot_log = []
+                    self.run_btn.disabled = True
+                    self.runner.play(self._run_signature(), self._run_args(), lambda code, out: self._after_run(code))
+                    self._say("playing on the robot: STOP releases the arms")
+                except StepError as e:
+                    self._say(str(e))
+
+            @cancel.on_click
+            def _(_ev):
+                modal.close()
+
+    def _after_run(self, code: int):
+        self.run_btn.disabled = True
+        self._say("robot run finished" if code == 0 else f"robot run ended with code {code}: see the Robot log")
+
+    def _on_stop(self):
+        if self.runner.stop():
+            self._say("STOP sent: releasing the arms over 3 s")
+        else:
+            self._say("nothing is running")
+
+    def _on_robot_pose(self):
+        def done(pose, out):
+            if not pose:
+                self._say("could not read the robot pose: " + (out[-1] if out else "no output"))
+                return
+            with self.lock:
+                try:
+                    self.studio.set_home({s: np.array(pose[s]) for s in config.SIDES})
+                    self.q = _copy_q(self.studio.home)
+                    self._refresh(move_gizmo=True)
+                    self._refresh_list()
+                    self._say("home = robot's current arm pose")
+                except StepError as e:
+                    self._say(f"robot pose read, but: {e}")
+        try:
+            self.runner.read_pose(self.iface.value.strip() or "eth0", done)
+            self._say("reading the robot's arm pose ...")
+        except StepError as e:
+            self._say(str(e))
+
     def run(self):
         print(f"editor on http://{config.EDITOR_HOST}:{config.EDITOR_PORT}  (Ctrl+C to stop)")
-        while True:
-            time.sleep(1.0)
+        try:
+            while True:
+                time.sleep(1.0)
+        finally:
+            if self.runner.stop():          # nobody can watch a run once the editor is gone
+                print("editor exiting: stopped the robot run (arms released smoothly)")
 
 
 if __name__ == "__main__":

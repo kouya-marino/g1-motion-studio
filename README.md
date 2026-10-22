@@ -37,6 +37,19 @@ Run the tests: `python -m pytest` (no robot needed).
    `python player.py sequences/NAME.json --iface eth0 --speed 0.25`, press Enter. Options:
    `--no-hands`, `--no-return`, `--speed 0.25..1.0`, `--force-start`, `--sim` (unitree_mujoco, not installed yet).
 
+## Playing from the editor (Robot panel)
+The editor can start `player.py` for you; the player still does every check and ramp.
+1. Stop **g1-armserver** (WebApp Menu → Modules). Remote in hand, 1 m clear.
+2. **Use robot pose as home** — reads the real arm angles (read-only), so the sequence starts where the arms are.
+3. Build or load the sequence; check it with **Play preview**.
+4. Set **Speed** (0.25 first), **Use hands** (off until the hands are fitted), **Return to start**.
+5. **Dry run** — the log shows measured vs first-sample angles and the start offset. **Play on robot** is
+   enabled only after a successful dry run of exactly this sequence and these options; any change needs a new
+   dry run, and so does every real run.
+6. **Play on robot** → type **PLAY** in the dialog → Start.
+7. **STOP** at any time releases the arms smoothly over 3 s (same as Ctrl+C). If the last browser
+   disconnects (Wi-Fi drop, tab closed) or the editor exits, the run is stopped the same way.
+
 ## Safety (always)
 - Run the player **inside tmux** (a Wi-Fi drop must not kill it mid-motion); keep the **Unitree remote in
   hand**; **1 m clear** around the arms.
