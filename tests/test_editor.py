@@ -89,3 +89,12 @@ def test_bad_file_name(studio):
     build_example(studio)
     with pytest.raises(editor.StepError, match="file name"):
         studio.save("../escape")
+
+
+def test_hand_points(studio):
+    build_example(studio)
+    grasp = studio.intents[3]
+    assert studio.moved_sides(studio.intents[2]) == ["right"]          # approach moves the right arm
+    assert np.allclose(studio.hand_end(grasp, "right"), [0.35, -0.20, 0.05], atol=1e-3)
+    path = studio.hand_path("right")
+    assert path.shape[1] == 3 and len(path) > 20

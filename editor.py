@@ -230,6 +230,25 @@ class Studio:
             self.home, self.intents = home_old, intents_old
             raise
 
+    def moved_sides(self, it: Intent) -> List[str]:
+        """Arms that move during a step."""
+        arrs = sq.step_arrays(it.built)
+        return [s for s in config.SIDES if np.max(np.abs(arrs[s][-1] - arrs[s][0])) > 1e-3
+                or np.max(np.ptp(arrs[s], axis=0)) > 1e-3]
+
+    def hand_end(self, it: Intent, side: str) -> np.ndarray:
+        """TCP (palm centre) position at the end of a step, pelvis frame, metres."""
+        return self.arms[side].fk(np.array(it.built["traj"][side][-1])).translation.copy()
+
+    def hand_path(self, side: str, every: int = 5) -> np.ndarray:
+        """TCP positions along the whole sequence (every n-th sample), shape (k, 3)."""
+        pts = []
+        for it in self.intents:
+            tr = it.built["traj"][side]
+            for q in tr[::every] + [tr[-1]]:
+                pts.append(self.arms[side].fk(np.array(q)).translation.copy())
+        return np.array(pts)
+
     def total_time(self) -> float:
         return float(sum(it.duration for it in self.intents))
 
@@ -351,6 +370,7 @@ class EditorApp:
         self.server.on_client_connect(self._on_client)
         self.server.on_client_disconnect(self._on_client_gone)
         self.robot_log: List[str] = []
+        self._seq_nodes = []
         self.runner = RobotRunner(self._robot_line)
         self._build_gui()
         self._refresh(move_gizmo=True)
@@ -469,7 +489,7 @@ class EditorApp:
                 if name in self.urdf_names:
                     q_full[self.urdf_names.index(name)] = v
         self.urdf.update_cfg(q_full)
-        hit = self.studio.cc.check(self.q)
+        hit = None if self._playing else self.studio.cc.check(self.q)   # steps were checked when built
         for s in config.SIDES:
             arm = self.studio.arms[s]
             arm.fk(self.q[s])
@@ -492,16 +512,40 @@ class EditorApp:
         if hit:
             self._say(f"collision: {hit}")
 
+    PATH_COLOR = {"right": (255, 140, 0), "left": (0, 170, 200)}
+
     def _refresh_list(self):
         self._invalidate_dry()
         lines = []
+        for h in self._seq_nodes:
+            h.remove()
+        self._seq_nodes = []
+        used = set()
         for i, it in enumerate(self.studio.intents, start=1):
             hands = " ".join(f"{s[0].upper()}:{'open' if it.hand_end[s] >= 0.5 else 'closed'}" for s in config.SIDES)
             arm = f" {it.arm}" if it.kind == "line" else ""
-            lines.append(f"{i}. **{it.name}** — {it.kind}{arm}, {it.duration:.1f} s, hands {hands}")
+            pts = []
+            for s in self.studio.moved_sides(it):
+                used.add(s)
+                p = self.studio.hand_end(it, s)
+                xyz = f"({p[0]:.2f}, {p[1]:.2f}, {p[2]:.2f})"
+                pts.append(f"{s[0].upper()} {xyz}")
+                sc = self.server.scene
+                self._seq_nodes.append(sc.add_icosphere(f"/seq/{s}/p{i}", radius=0.01,
+                                                        color=self.PATH_COLOR[s], position=p))
+                self._seq_nodes.append(sc.add_label(f"/seq/{s}/l{i}", f"{i} {it.name} {xyz}",
+                                                    position=p + np.array([0, 0, 0.02]), font_screen_scale=0.7))
+            where = f" → {', '.join(pts)}" if pts else ""
+            lines.append(f"{i}. **{it.name}** — {it.kind}{arm}, {it.duration:.1f} s, hands {hands}{where}")
+        for s in used:
+            path = self.studio.hand_path(s)
+            if len(path) >= 2:
+                self._seq_nodes.append(self.server.scene.add_spline_catmull_rom(
+                    f"/seq/{s}/path", path, thickness=0.004, color=self.PATH_COLOR[s]))
         self.step_list.content = "\n".join(lines) if lines else "_no steps_"
         if lines:
-            self.step_list.content += f"\n\nTotal {self.studio.total_time():.1f} s"
+            self.step_list.content += (f"\n\nTotal {self.studio.total_time():.1f} s · hand positions = palm "
+                                       "centre, pelvis frame (m): x forward, y left, z up")
 
     # ── callbacks ──
     def _on_arm(self):
