@@ -1,0 +1,86 @@
+# G1 Upper-Body Motion Studio (G1)
+
+Design, preview, save and replay upper-body motions (both 7-DOF arms + Inspire hands) on G1.
+You edit in a browser; the robot replays exactly what the preview showed.
+
+| Program | What it does | Touches the robot? |
+|---|---|---|
+| `editor.py` | 3D web editor on **http://192.168.100.99:8080** | never |
+| `player.py` | replays a saved sequence through `rt/arm_sdk` | yes (you run it) |
+| `hands_test.py` | opens/closes one Inspire hand to confirm port and direction | hands only |
+
+Sequences are JSON files in `sequences/` (dense joint trajectories, radians, pelvis frame).
+
+## Setup (already done on G1)
+Everything runs in the g1_stack environment: `source ~/Workspace/prashant/g1_stack/env.sh`.
+Pinocchio 3.7 and coal come with the stack; the editor adds `viser==1.1.1` and `yourdfpy==0.0.60`
+(in `scripts/setup/requirements.txt`). `robot/` links to `third_party/unitree_ros/robots/g1_description`.
+Run the tests: `python -m pytest` (no robot needed).
+
+## Daily use
+1. **Edit:** `python editor.py`, open http://192.168.100.99:8080.
+   - *Pose:* pick the arm, drag the gizmo (the hand follows by IK), type an xyz and press *Move hand to
+     xyz*, or use the joint sliders. A red hand capsule and the status line show collisions.
+   - *Hands:* 1 = open, 0 = closed; stored on the next step.
+   - *Add step:* name, motion (**joint** = fast free move, **line** = straight precise hand path, one arm),
+     duration. A step that is too fast (> 3 rad/s) or collides is refused with the reason.
+   - *Pick helper:* object xyz, approach (front / above / side), distances: adds pre-grasp, approach,
+     grasp (hand closes), lift; hand orientation = gizmo orientation. All or nothing.
+   - *Sequence:* list, **Play preview**, delete last, move/duration edits (trajectories are rebuilt),
+     **Use current pose as home**, Save / Load.
+   - **Home:** the default home is all joints 0 (forearms straight forward). G1 rests with the elbows
+     at about 80°, so build sequences from a home near the real rest pose, or the player will refuse a
+     start offset above 60°.
+2. **Check:** `python player.py sequences/NAME.json --iface eth0 --dry-run` — validates, reads the
+   measured arm pose, prints measured vs first-sample angles and the start offset. Nothing is sent.
+3. **Play** (see Safety first): stop the arm server (WebApp Menu → Modules → g1-armserver), then in tmux:
+   `python player.py sequences/NAME.json --iface eth0 --speed 0.25`, press Enter. Options:
+   `--no-hands`, `--no-return`, `--speed 0.25..1.0`, `--force-start`, `--sim` (unitree_mujoco, not installed yet).
+
+## Safety (always)
+- Run the player **inside tmux** (a Wi-Fi drop must not kill it mid-motion); keep the **Unitree remote in
+  hand**; **1 m clear** around the arms.
+- Order: preview in the editor → `--sim` (when available) → real robot at `--speed 0.25` → full speed.
+- Only one writer on `rt/arm_sdk`: the player refuses while `g1-armserver` runs. Do not start dances or
+  arm actions from the WebApp while the player runs.
+- The player ramps arm control in over 5 s from the measured pose and **always** releases over 3 s
+  (end, Ctrl+C, SIGTERM, error). It aborts if `rt/lowstate` stops for 0.2 s or an arm lags its command by
+  0.35 rad for 0.3 s (contact). The legs stay under Unitree's balance controller; waist and legs are never
+  commanded.
+
+## Items to verify on the robot (in this order)
+- [x] DDS interface: `eth0` holds 192.168.123.164 (dry run read `rt/lowstate` on it).
+- [ ] `rt/lowstate` arm angles match the preview at rest (compare the dry-run printout with the sliders).
+- [ ] Inspire hands fitted; `python hands_test.py --side right` (and left): correct hand moves, opens
+      fully, closes to a fist. Swap `LEFT_HAND_PORT`/`RIGHT_HAND_PORT` in `g1_stack/config/humanoid-g1.env`
+      if reversed; report a reversed direction.
+- [ ] `TCP_OFFSET` (0.12 m along the hand) measured from the wrist to the palm centre.
+- [ ] Hand capsule (radius 4.5 cm, length 14 cm) covers the real hand.
+- [ ] `Q_REST` (from the arm server's idle pose) looks relaxed in the preview.
+- [ ] Example pick reaches within 2 cm of a measured object position.
+- [ ] Ctrl+C during motion releases the arms smoothly.
+- [ ] URDF revision: `robot/g1_29dof.urdf` → `g1_29dof_rev_1_0.urdf`; confirm G1 is rev 1.0.
+
+## G1 differences from the original spec
+- Python: the g1_stack venv (3.8), not a separate conda 3.10 environment.
+- Hands: serial Modbus through humanoid-g1's `inspire_hand` (ports from `config/humanoid-g1.env`), not
+  DDS `rt/inspire/cmd`. Writes run in a background thread so they never stall the control loop.
+- IK: the posture pull uses the exact null-space projector, and a posture-free solve finishes when the
+  pull would cost convergence; "reached" means within 1 mm / 0.5°.
+- Collision: links up to two joints apart are not checked (they sit within 2 cm by design).
+
+## Troubleshooting
+| Symptom | Fix |
+|---|---|
+| Editor page empty | `python editor.py` running? Port 8080 free? Use the robot's Wi-Fi IP. |
+| "too fast" when adding a step | make the step longer |
+| "collision at N% of step" | add an intermediate step that goes around |
+| "line cannot be followed" | out of reach or an arm flip: use a joint step first |
+| Player: "g1-armserver is running" | stop it from WebApp Menu → Modules |
+| Player: "no rt/lowstate" | robot on? `--iface` is the interface with 192.168.123.164 (`ip addr`) |
+| Player: start offset above 60° | move the arms closer to the first pose, rebuild with a home near rest, or `--force-start` |
+| "frequent overruns" after a run | set `CONTROL_HZ = 100` in `config.py` |
+
+Measured on G1 (2026-10-22): IK 8–9 ms per full solve from a nearby start (200/200 round trips per arm
+within 1 mm / 0.5°); collision check 3.0 ms per pose (430 pairs); control loop at 250 Hz with no overruns
+(fake I/O; re-check after the first real run).
