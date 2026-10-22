@@ -221,3 +221,43 @@ def test_two_hand_line_step_and_round_trip(studio):
 def test_plan_pick_with_chosen_arm(studio):
     side, _ = studio.plan_pick([0.30, -0.05, 0.15], replace=True, arm="right")
     assert side == "right"
+
+
+def _one_arm_steps(studio, kind):
+    q = {s: studio.home[s].copy() for s in config.SIDES}
+    q["right"][3] -= 0.3
+    q["left"][3] -= 0.3
+    if kind == "joint":
+        studio.add_joint_step("right up", q, OPEN, 1.0, arm="right")
+        studio.add_joint_step("left up", q, {"left": 0.0, "right": 1.0}, 1.5, arm="left")
+    else:
+        for s, d in (("right", 1.0), ("left", 1.5)):
+            p0 = studio.arms[s].fk(studio.home[s])
+            studio.add_line_step(f"{s} fwd", s, pin.SE3(p0.rotation, p0.translation + [0.05, 0, 0.03]), OPEN, d)
+    return q
+
+
+def test_merge_two_joint_steps_of_different_arms(studio):
+    q = _one_arm_steps(studio, "joint")
+    studio.merge_with_next(0)
+    assert len(studio.intents) == 1
+    it = studio.intents[0]
+    assert it.arm == "both" and it.duration == 1.5 and it.hand_end["left"] == 0.0
+    for s in config.SIDES:
+        assert abs(it.built["traj"][s][-1][3] - q[s][3]) < 1e-4          # both arms moved in the one step
+
+
+def test_merge_two_line_steps_of_different_arms(studio):
+    _one_arm_steps(studio, "line")
+    studio.merge_with_next(0)
+    it = studio.intents[0]
+    assert it.kind == "line" and it.arm == "both" and set(editor.targets_of(it)) == set(config.SIDES)
+
+
+def test_merge_refuses_same_arm_or_mixed(studio):
+    build_example(studio)          # 0 raise (joint, both), 1 pre-grasp (joint, right), 2 approach (line, right)
+    with pytest.raises(editor.StepError, match="both move"):
+        studio.merge_with_next(0)                  # raise moves the right arm too
+    with pytest.raises(editor.StepError, match="cannot merge a joint step with a line step"):
+        studio.merge_with_next(1)                  # joint + line
+    assert len(studio.intents) == 5                # nothing changed

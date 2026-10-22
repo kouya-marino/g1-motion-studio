@@ -155,6 +155,32 @@ class Studio:
         q_prev, _ = self.end_pose()
         self._commit(self.intents + [Intent(name, "line", duration, q_prev, dict(hands_end), arm, target)])
 
+    def merge_with_next(self, index: int) -> None:
+        """Join step `index` and the next one into ONE step where both arms move at once.
+
+        Only for two steps of the same kind that move different arms (e.g. right, then left).
+        Duration = the longer one; each hand's end state comes from the step that moved that arm.
+        All or nothing (the merged motion is rebuilt and re-checked)."""
+        if not 0 <= index < len(self.intents) - 1:
+            raise StepError("select a step that has a next step to merge with")
+        a, b = self.intents[index], self.intents[index + 1]
+        if a.kind != b.kind:
+            raise StepError(f"cannot merge a {a.kind} step with a {b.kind} step")
+        arms_a, arms_b = set(arms_of(a.arm)), set(arms_of(b.arm))
+        if arms_a & arms_b:
+            raise StepError(f"'{a.name}' and '{b.name}' both move the {'/'.join(sorted(arms_a & arms_b))} "
+                            "arm; only steps of different arms can be merged")
+        hand_end = {s: (a if s in arms_a else b).hand_end[s] for s in config.SIDES}
+        name = f"{a.name} + {b.name}"
+        dur = max(a.duration, b.duration)
+        if a.kind == "joint":
+            end = {s: np.array((a if s in arms_a else b).end[s]) for s in config.SIDES}
+            merged = Intent(name, "joint", dur, end, hand_end, "both")
+        else:
+            targets = dict(targets_of(a), **targets_of(b))
+            merged = Intent(name, "line", dur, _copy_q(a.end), hand_end, "both", targets)
+        self._commit(self.intents[:index] + [merged] + self.intents[index + 2:])
+
     def set_arm(self, index: int, arm: str) -> None:
         """Which arm(s) a JOINT step moves (the others hold); line steps keep their arms."""
         if not 0 <= index < len(self.intents):
@@ -709,6 +735,8 @@ class EditorApp:
                 self.card_up = g.add_button("↑ earlier")
                 self.card_down = g.add_button("↓ later")
                 self.card_drag = g.add_button("Drag its point in 3D")
+                self.card_merge = g.add_button("Merge with next (both arms at once)",
+                                               hint="For two steps of different arms, e.g. right then left")
                 self.card_del = g.add_button("Delete step", color="red")
             with g.add_folder("Home (start pose)"):
                 self.home_md = g.add_markdown("Home: **standing pose** (default)")
@@ -767,6 +795,7 @@ class EditorApp:
         self.card_down.on_click(lambda _: self._card(lambda i: self.studio.move(i, 1), "moved later", 1))
         self.card_del.on_click(lambda _: self._card(self.studio.delete, "step deleted", None))
         self.card_drag.on_click(lambda _: self._on_card_drag())
+        self.card_merge.on_click(lambda _: self._card(self.studio.merge_with_next, "merged: both arms move together"))
         # home
         self.home_btn.on_click(lambda _: self._guard(lambda: self._set_home(self.q, "editor pose"), None))
         self.home_reset_btn.on_click(lambda _: self._guard(
