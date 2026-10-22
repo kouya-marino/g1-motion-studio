@@ -12,6 +12,13 @@ ARM_JOINT_SUFFIXES = ("shoulder_pitch", "shoulder_roll", "shoulder_yaw", "elbow"
 SIDES = ("left", "right")
 MOTOR_INDEX = {"left": list(range(15, 22)), "right": list(range(22, 29))}  # LowCmd motor slots per arm
 WEIGHT_SLOT = 29                                           # motor_cmd[29].q = arm_sdk weight (0 robot, 1 ours)
+# rt/arm_sdk also takes over the WAIST (Unitree's arm example and the arm server command it). Leaving
+# these slots at kp = 0 made the waist limp under weight 1 and G1 almost fell (2026-10-22). The player
+# holds the waist at its measured angles with the arm server's gains tuned on G1 (arm_control_3.py:
+# yaw 60x4, roll/pitch 40x6, kd 1x3). VERIFY.
+WAIST_MOTOR_INDEX = [12, 13, 14]                           # waist yaw, roll, pitch
+WAIST_KP = [240.0, 240.0, 240.0]
+WAIST_KD = [3.0, 3.0, 3.0]
 
 TCP_OFFSET = [0.12, 0.0, 0.0]          # m, wrist_yaw_link -> Inspire palm center. VERIFY
 HAND_CAPSULE_RADIUS = 0.045            # m, collision capsule for the Inspire hand. VERIFY
@@ -67,6 +74,8 @@ LEFT_HAND_PORT = os.environ.get("LEFT_HAND_PORT", "/dev/ttyUSB1")    # VERIFY (c
 RIGHT_HAND_PORT = os.environ.get("RIGHT_HAND_PORT", "/dev/ttyUSB2")  # VERIFY (config/humanoid-g1.env)
 INSPIRE_OPEN_VALUE = 1000              # register value for fully open (0 = closed). VERIFY
 INSPIRE_THUMB_ROTATE_CLOSED = 150      # thumb rotation kept across the palm when "closed". VERIFY
+# Set to a reason string to refuse every real (non-dry-run) playback; "" allows it.
+REAL_ROBOT_LOCKOUT = "2026-10-22: first real run moved strangely and G1 almost fell; under investigation"
 ARM_SERVER_UNIT = "g1-armserver"       # must be stopped while the player runs (single rt/arm_sdk writer)
 
 # ── Editor ────────────────────────────────────────────────────────────────────────────────────

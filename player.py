@@ -47,10 +47,15 @@ class RobotIO:
         self._sub = ChannelSubscriber("rt/lowstate", LowState_)
         self._sub.Init(self._on_state, 10)
         self._pub = None
+        self._waist_hold = None
 
     def _on_state(self, msg):
         self._state = msg
         self._stamp = time.perf_counter()
+
+    def waist(self) -> np.ndarray:
+        """Measured waist yaw, roll, pitch."""
+        return np.array([self._state.motor_state[i].q for i in config.WAIST_MOTOR_INDEX])
 
     def latest(self):
         """(receive time, {side: (7,)}) or None before the first message."""
@@ -69,6 +74,16 @@ class RobotIO:
             self._pub.Init()
             self._cmd = unitree_hg_msg_dds__LowCmd_()
             self._crc = CRC()
+        if self._waist_hold is None:
+            # Hold the waist where it is for the whole run: arm_sdk takes it over too, and default
+            # slots (kp = 0) would leave it limp. Measured once, before the first frame.
+            if self._state is None:
+                raise RuntimeError("no rt/lowstate: cannot hold the waist, refusing to command")
+            self._waist_hold = self.waist()
+        for k, i in enumerate(config.WAIST_MOTOR_INDEX):
+            m = self._cmd.motor_cmd[i]
+            m.mode, m.q, m.dq, m.tau = 1, float(self._waist_hold[k]), 0.0, 0.0
+            m.kp, m.kd = config.WAIST_KP[k], config.WAIST_KD[k]
         for s in config.SIDES:
             for k, i in enumerate(config.MOTOR_INDEX[s]):
                 m = self._cmd.motor_cmd[i]
@@ -267,6 +282,10 @@ def main(argv=None) -> int:
     if not args.file:
         ap.error("a sequence file is required")
 
+    if not args.dry_run and not args.read_pose and not args.sim and config.REAL_ROBOT_LOCKOUT:
+        print("real-robot playback is disabled (config.REAL_ROBOT_LOCKOUT): "
+              + config.REAL_ROBOT_LOCKOUT)
+        return 2
     if not config.SPEED_MIN <= args.speed <= config.SPEED_MAX:
         print(f"--speed must be between {config.SPEED_MIN} and {config.SPEED_MAX}")
         return 2

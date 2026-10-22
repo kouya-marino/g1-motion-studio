@@ -158,3 +158,32 @@ def test_transitions_are_collision_checked(seq):
     q_in, _ = a.solve(pin.SE3(a.fk(a.q_rest).rotation, np.array([0.05, 0.0, 0.25])), a.q_rest, position_only=True)
     bad = player.transition_problems(seq, {"left": np.array(config.HOME["left"]), "right": q_in}, cc)
     assert bad and any("collision" in p or "within" in p for p in bad)
+
+
+def test_robot_io_holds_the_waist():
+    """Regression (2026-10-22, G1 almost fell): every arm_sdk frame must hold the waist with
+    stiffness at its measured angles, not leave the waist slots at kp = 0."""
+    from types import SimpleNamespace
+    from unitree_sdk2py.idl.default import unitree_hg_msg_dds__LowCmd_
+
+    io = player.RobotIO.__new__(player.RobotIO)
+    io.sim = False
+    measured = {12: 0.05, 13: -0.02, 14: 0.03}
+    io._state = SimpleNamespace(motor_state=[SimpleNamespace(q=measured.get(i, 0.1)) for i in range(35)])
+    io._stamp = 0.0
+    io._waist_hold = None
+    io._cmd = unitree_hg_msg_dds__LowCmd_()
+    sent = []
+    io._pub = SimpleNamespace(Write=lambda c: sent.append(c))
+    io._crc = SimpleNamespace(Crc=lambda c: 0)
+    io.write({s: np.zeros(7) for s in config.SIDES}, 1.0)
+    io._state.motor_state[12].q = 0.5                      # waist drifts later: hold stays at start
+    io.write({s: np.zeros(7) for s in config.SIDES}, 1.0)
+    cmd = sent[-1]
+    for k, i in enumerate(config.WAIST_MOTOR_INDEX):
+        m = cmd.motor_cmd[i]
+        assert m.mode == 1 and m.kp == config.WAIST_KP[k] and m.kd == config.WAIST_KD[k] > 0
+        assert abs(m.q - measured[i]) < 1e-9
+    for i in range(12):                                    # legs untouched
+        assert cmd.motor_cmd[i].kp == 0 and cmd.motor_cmd[i].mode == 0
+    assert cmd.motor_cmd[config.WEIGHT_SLOT].q == 1.0
