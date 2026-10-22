@@ -97,6 +97,39 @@ class RobotIO:
         self._pub.Write(self._cmd)
 
 
+STATE_PERIOD = 0.05     # s between STATE lines for the editor's live view (~20 Hz)
+
+
+def state_dict(io, arms) -> dict:
+    d = {s: [round(float(v), 4) for v in arms[s]] for s in config.SIDES}
+    if hasattr(io, "waist") and getattr(io, "_state", None) is not None:
+        d["waist"] = [round(float(v), 4) for v in io.waist()]
+    return d
+
+
+def print_state(d: dict) -> None:
+    print("STATE " + json.dumps(d), flush=True)
+
+
+def monitor(io) -> int:
+    """Read-only: print the measured pose ~20 Hz until Ctrl+C / SIGTERM. Never sends anything."""
+    signal.signal(signal.SIGTERM, lambda *_: (_ for _ in ()).throw(KeyboardInterrupt()))
+    quiet_since = time.perf_counter()          # grace period before the first message
+    try:
+        while True:
+            st = io.latest()
+            if st is None or time.perf_counter() - st[0] > 1.0:
+                if quiet_since is None or time.perf_counter() - quiet_since > 5.0:
+                    print("no rt/lowstate (robot off or wrong --iface?)", flush=True)
+                    quiet_since = time.perf_counter()
+            else:
+                quiet_since = None
+                print_state(state_dict(io, st[1]))
+            time.sleep(STATE_PERIOD)
+    except KeyboardInterrupt:
+        return 0
+
+
 def arm_server_active() -> bool:
     return subprocess.run(["systemctl", "is-active", "--quiet", config.ARM_SERVER_UNIT]).returncode == 0
 
@@ -105,8 +138,11 @@ def arm_server_active() -> bool:
 
 class Player:
     def __init__(self, io, hands=None, now: Callable[[], float] = time.perf_counter,
-                 sleep: Callable[[float], None] = time.sleep, speed: float = 1.0, log=print):
+                 sleep: Callable[[float], None] = time.sleep, speed: float = 1.0, log=print,
+                 state_out: Optional[Callable[[dict], None]] = None):
         self.io, self.hands, self.now, self.sleep, self.log = io, hands, now, sleep, log
+        self.state_out = state_out            # editor's live 3D view: measured pose ~20 Hz
+        self._last_state_out = -1.0
         self.speed = speed
         self.weight = 0.0
         self.last_cmd: Optional[Dict[str, np.ndarray]] = None
@@ -127,6 +163,9 @@ class Player:
         st = self.io.latest()
         if st is None or self.now() - st[0] > config.LOWSTATE_TIMEOUT:
             raise Abort(f"rt/lowstate stopped for more than {config.LOWSTATE_TIMEOUT} s")
+        if self.state_out is not None and self.now() - self._last_state_out >= STATE_PERIOD:
+            self._last_state_out = self.now()
+            self.state_out(state_dict(self.io, st[1]))
         if check and weight >= 1.0 and self.last_cmd is not None:
             err = max(np.max(np.abs(st[1][s] - self.last_cmd[s])) for s in config.SIDES)
             if err > config.MAX_TRACKING_ERR:
@@ -269,8 +308,14 @@ def main(argv=None) -> int:
                     help="start without the Enter prompt (the editor confirms with a typed PLAY instead)")
     ap.add_argument("--read-pose", action="store_true",
                     help="print the measured arm angles as JSON and exit (read-only)")
+    ap.add_argument("--monitor", action="store_true",
+                    help="print the measured pose ~20 Hz until Ctrl+C (read-only; editor live view)")
+    ap.add_argument("--stream-state", action="store_true",
+                    help="while playing, print STATE lines (~20 Hz) for the editor's live 3D view")
     args = ap.parse_args(argv)
 
+    if args.monitor:
+        return monitor(RobotIO(args.iface, sim=args.sim))
     if args.read_pose:
         io = RobotIO(args.iface, sim=args.sim)
         q = wait_lowstate(io)
@@ -282,7 +327,7 @@ def main(argv=None) -> int:
     if not args.file:
         ap.error("a sequence file is required")
 
-    if not args.dry_run and not args.read_pose and not args.sim and config.REAL_ROBOT_LOCKOUT:
+    if not args.dry_run and not args.read_pose and not args.monitor and not args.sim and config.REAL_ROBOT_LOCKOUT:
         print("real-robot playback is disabled (config.REAL_ROBOT_LOCKOUT): "
               + config.REAL_ROBOT_LOCKOUT)
         return 2
@@ -345,7 +390,7 @@ def main(argv=None) -> int:
         raise Abort("SIGTERM")
     signal.signal(signal.SIGTERM, on_term)
 
-    player = Player(io, hands, speed=args.speed)
+    player = Player(io, hands, speed=args.speed, state_out=print_state if args.stream_state else None)
     code = 0
     try:
         player.run(seq, q_meas, back=not args.no_return)

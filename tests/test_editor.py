@@ -123,3 +123,32 @@ def test_plan_pick_unreachable_changes_nothing(studio):
     with pytest.raises(editor.StepError, match="no arm/approach"):
         studio.plan_pick([1.5, 0.0, 0.0], replace=True)
     assert studio.intents == before
+
+
+def test_move_line_point_and_hold_follows(studio):
+    build_example(studio)                                   # 0 raise, 1 pre-grasp, 2 approach, 3 grasp, 4 lift
+    old = studio.point_pose(2, "right")
+    new = pin.SE3(old.rotation, old.translation + np.array([0.02, 0.0, 0.0]))
+    studio.move_point(2, "right", new)
+    assert np.linalg.norm(studio.point_pose(2, "right").translation - new.translation) < 1e-3
+    assert np.linalg.norm(studio.point_pose(3, "right").translation - new.translation) < 1e-3   # grasp holds it
+    sq.validate_sequence(studio.to_sequence())
+    assert sq.safety_problems(studio.to_sequence(), studio.cc) == []
+
+
+def test_move_joint_point(studio):
+    build_example(studio)
+    old = studio.point_pose(1, "right")
+    new = pin.SE3(old.rotation, old.translation + np.array([0.0, 0.0, 0.03]))
+    studio.move_point(1, "right", new)
+    assert np.linalg.norm(studio.point_pose(1, "right").translation - new.translation) < 1e-3
+
+
+def test_move_point_out_of_reach_changes_nothing(studio):
+    build_example(studio)
+    before = [np.array(it.built["traj"]["right"]) for it in studio.intents]
+    far = pin.SE3(np.eye(3), np.array([1.5, -0.2, 0.0]))
+    with pytest.raises(editor.StepError):
+        studio.move_point(2, "right", far)
+    after = [np.array(it.built["traj"]["right"]) for it in studio.intents]
+    assert all(np.array_equal(a, b) for a, b in zip(before, after))

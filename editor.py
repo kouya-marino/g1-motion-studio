@@ -200,6 +200,51 @@ class Studio:
         raise StepError("no arm/approach can pick there: " + "; ".join(tried[:3])
                         + (" ..." if len(tried) > 3 else ""))
 
+    def point_pose(self, index: int, side: str) -> pin.SE3:
+        """Hand (TCP) pose at the end of step `index` for one arm."""
+        return self.arms[side].fk(np.array(self.intents[index].built["traj"][side][-1]))
+
+    def move_point(self, index: int, side: str, target: pin.SE3) -> None:
+        """Move the end point of step `index` (one arm) to `target` and rebuild everything.
+
+        Line step of that arm: new target. Joint step: that arm's end pose re-solved by IK. Following
+        joint steps that only HOLD the old pose (e.g. grasp after approach) move with it. All or
+        nothing: on any failure nothing changes and StepError says why."""
+        if not 0 <= index < len(self.intents):
+            raise StepError("no such step")
+        new = [copy.copy(it) for it in self.intents]
+        it = new[index]
+        old_end = np.array(it.built["traj"][side][-1])
+        if it.kind == "line":
+            if it.arm != side:
+                raise StepError(f"'{it.name}' moves the {it.arm} arm only")
+            it.target = target
+        else:
+            q, ok = self.solve_anywhere(side, target, old_end)
+            if not ok:
+                raise StepError(f"'{it.name}': that point is out of reach with this hand orientation")
+            it.end = _copy_q(it.end)
+            it.end[side] = q
+            # hold steps right after it keep holding the moved pose
+            for nxt in new[index + 1:]:
+                if nxt.kind != "joint" or np.max(np.abs(np.asarray(nxt.end[side]) - old_end)) > 1e-4:
+                    break
+                nxt.end = _copy_q(nxt.end)
+                nxt.end[side] = q
+        if it.kind == "line":
+            # hold steps after a line step: re-pointed after the rebuild (their end = the line's end)
+            holds = []
+            for k in range(index + 1, len(new)):
+                if new[k].kind != "joint" or np.max(np.abs(np.asarray(new[k].end[side]) - old_end)) > 1e-4:
+                    break
+                holds.append(k)
+            built = self.rebuild(new[:index + 1])
+            q_line_end = np.array(built[-1].built["traj"][side][-1])
+            for k in holds:
+                new[k].end = _copy_q(new[k].end)
+                new[k].end[side] = q_line_end
+        self._commit(new)
+
     # ── editing ──
     def delete_last(self) -> None:
         if self.intents:
@@ -298,18 +343,23 @@ class RobotRunner:
     A run starts with --yes (the GUI asked for a typed PLAY) and only after a dry run of the very same
     file and options succeeded (`dry_ok_for`)."""
 
-    def __init__(self, on_line, player: str = PLAYER):
-        self.on_line, self.player = on_line, player
+    def __init__(self, on_line, player: str = PLAYER, on_state=None):
+        self.on_line, self.player, self.on_state = on_line, player, on_state
         self.proc: Optional[subprocess.Popen] = None
+        self.mode: Optional[str] = None          # "monitor", "dry", "play", "pose"
         self.dry_ok_for: Optional[str] = None
 
     @property
     def busy(self) -> bool:
         return self.proc is not None and self.proc.poll() is None
 
-    def _spawn(self, args: List[str], on_done=None) -> None:
+    def _spawn(self, args: List[str], on_done=None, mode: str = "") -> None:
+        if self.busy and self.mode == "monitor":
+            self.mode = mode                      # set first: the monitor's end callback sees the new run
+            self._kill(self.proc)                 # the live view gives way to real work
         if self.busy:
             raise StepError("the player is already running")
+        self.mode = mode
         self.proc = subprocess.Popen([sys.executable, "-u", self.player] + args, cwd=config.HERE,
                                      stdout=subprocess.PIPE, stderr=subprocess.STDOUT, text=True,
                                      start_new_session=True)    # Ctrl+C in the editor's terminal
@@ -320,6 +370,13 @@ class RobotRunner:
             out = []
             for line in proc.stdout:
                 line = line.rstrip()
+                if line.startswith("STATE "):
+                    if self.on_state:
+                        try:
+                            self.on_state(json.loads(line[6:]))
+                        except ValueError:
+                            pass
+                    continue
                 if line and "UserWarning" not in line and not line.startswith("  self.geom"):
                     out.append(line)
                     self.on_line(line)
@@ -335,13 +392,13 @@ class RobotRunner:
             if code == 0 and any("dry run: nothing sent" in l for l in out):
                 self.dry_ok_for = sig
             on_done(code, out)
-        self._spawn(args + ["--dry-run"], done)
+        self._spawn(args + ["--dry-run"], done, "dry")
 
     def play(self, sig: str, args: List[str], on_done) -> None:
         if self.dry_ok_for != sig:
             raise StepError("run the dry run first (the sequence or options changed since)")
         self.dry_ok_for = None              # every real run needs a fresh dry run
-        self._spawn(args + ["--yes"], lambda code, out: on_done(code, out))
+        self._spawn(args + ["--yes", "--stream-state"], lambda code, out: on_done(code, out), "play")
 
     def read_pose(self, iface: str, on_done) -> None:
         def done(code, out):
@@ -350,10 +407,28 @@ class RobotRunner:
                 if l.startswith("POSE "):
                     pose = json.loads(l[5:])
             on_done(pose, out)
-        self._spawn(["--read-pose", "--iface", iface], done)
+        self._spawn(["--read-pose", "--iface", iface], done, "pose")
+
+    def monitor(self, iface: str, on_done=None) -> None:
+        """Read-only live view: the measured pose ~20 Hz (STATE lines) until stop_monitor()."""
+        self._spawn(["--monitor", "--iface", iface], on_done, "monitor")
+
+    def stop_monitor(self) -> None:
+        if self.busy and self.mode == "monitor":
+            self._kill(self.proc)
+
+    @staticmethod
+    def _kill(proc, timeout: float = 3.0) -> None:
+        """End a READ-ONLY process (monitor): SIGINT, then SIGKILL. Never used for a robot run."""
+        os.killpg(proc.pid, signal.SIGINT)
+        try:
+            proc.wait(timeout=timeout)
+        except subprocess.TimeoutExpired:
+            os.killpg(proc.pid, signal.SIGKILL)
+            proc.wait()
 
     def stop(self) -> bool:
-        if self.busy:
+        if self.busy and self.mode != "monitor":
             os.killpg(self.proc.pid, signal.SIGINT)
             return True
         return False
@@ -400,12 +475,18 @@ class EditorApp:
         self.ball = self.server.scene.add_transform_controls(
             "/pick_ball", scale=0.12, disable_rotations=True, position=(0.35, -0.20, 0.05))
         self.obj_marker = self.server.scene.add_icosphere("/pick_ball/sphere", radius=0.025, color=(40, 200, 90))
+        self.ball_label = None
+        self._label_lock = threading.Lock()
+        self._set_ball_label((0.35, -0.20, 0.05))
         self.gizmo = self.server.scene.add_transform_controls("/target", scale=0.15)
         self.server.on_client_connect(self._on_client)
         self.server.on_client_disconnect(self._on_client_gone)
         self.robot_log: List[str] = []
+        self._edit = None                        # (step index, side) of the point being dragged
+        self._edit_gizmo = None
         self._seq_nodes = []
-        self.runner = RobotRunner(self._robot_line)
+        self.runner = RobotRunner(self._robot_line, on_state=self._show_robot)
+        self._robot_view = False                 # 3D model shows the real robot (run or live view)
         self._build_gui()
         self._refresh(move_gizmo=True)
 
@@ -457,6 +538,8 @@ class EditorApp:
             self.down_btn = g.add_button("Move step down")
             self.new_dur = g.add_number("New duration (s)", 1.0, min=0.2, max=30.0, step=0.1)
             self.dur_btn = g.add_button("Set duration of step #")
+            g.add_markdown("Click a step's point in 3D to drag it; release to re-plan.")
+            self.stop_edit_btn = g.add_button("Stop editing point")
             self.home_btn = g.add_button("Use current pose as home")
             self.file_name = g.add_text("File name", "example_pick")
             self.save_btn = g.add_button("Save")
@@ -472,6 +555,8 @@ class EditorApp:
             self.dry_btn = g.add_button("Dry run")
             self.run_btn = g.add_button("Play on robot", color="orange", disabled=True)
             self.stop_btn = g.add_button("STOP", color="red")
+            self.live_view = g.add_checkbox("Live robot view", False,
+                                            hint="3D model follows the real robot (read-only)")
             self.robot_md = g.add_markdown("_idle_")
         self.status = g.add_text("Status", "ready", disabled=True)
 
@@ -485,6 +570,7 @@ class EditorApp:
         self.add_btn.on_click(lambda _: self._guard(self._on_add))
         self.pick_btn.on_click(lambda _: self._guard(self._on_pick))
         self.plan_btn.on_click(lambda _: self._guard(self._on_plan, None))
+        self.stop_edit_btn.on_click(lambda _: self._end_point_edit())
         self.ball.on_update(lambda _: self._on_ball())
         self.pick_xyz.on_update(lambda _: self._on_pick_xyz())
         self.play_btn.on_click(lambda _: self._on_play())
@@ -503,6 +589,7 @@ class EditorApp:
         self.stop_btn.on_click(lambda _: self._on_stop())
         for h in (self.speed, self.use_hands, self.ret, self.iface):
             h.on_update(lambda _: self._invalidate_dry())
+        self.live_view.on_update(lambda _: self._on_live_view())
 
     # ── helpers ──
     def _say(self, msg: str):
@@ -523,6 +610,8 @@ class EditorApp:
 
     def _refresh(self, move_gizmo: bool = False):
         """Model, capsules, markers, sliders and collision tint from self.q."""
+        if self._robot_view:
+            return                               # the model shows the real robot right now
         q_full = np.zeros(len(self.urdf_names))
         for s in config.SIDES:
             for name, v in zip(gc.arm_joint_names(s), self.q[s]):
@@ -571,8 +660,9 @@ class EditorApp:
                 xyz = f"({p[0]:.2f}, {p[1]:.2f}, {p[2]:.2f})"
                 pts.append(f"{s[0].upper()} {xyz}")
                 sc = self.server.scene
-                self._seq_nodes.append(sc.add_icosphere(f"/seq/{s}/p{i}", radius=0.01,
-                                                        color=self.PATH_COLOR[s], position=p))
+                marker = sc.add_icosphere(f"/seq/{s}/p{i}", radius=0.014, color=self.PATH_COLOR[s], position=p)
+                marker.on_click(lambda _ev, i=i, s=s: self._on_point_click(i - 1, s))
+                self._seq_nodes.append(marker)
                 self._seq_nodes.append(sc.add_label(f"/seq/{s}/l{i}", f"{i} {it.name} {xyz}",
                                                     position=p + np.array([0, 0, 0.02]), font_screen_scale=0.7))
             where = f" → {', '.join(pts)}" if pts else ""
@@ -647,7 +737,51 @@ class EditorApp:
                                       self.hands, dur)
         self._say(f"added '{name}'")
 
+    def _set_ball_label(self, p) -> None:
+        """xyz next to the ball. Labels cannot change their text: adding one under the same name
+        replaces the old node (no explicit remove; drag updates arrive on several threads)."""
+        with self._label_lock:
+            self.ball_label = self.server.scene.add_label(
+                "/pick_ball/label", f"ball  x {p[0]:+.3f}  y {p[1]:+.3f}  z {p[2]:+.3f} m",
+                position=(0.0, 0.0, -0.05), anchor="top-left", font_screen_scale=0.9)
+
+    # ── drag a step's point ──
+    def _on_point_click(self, index: int, side: str):
+        if self._playing or self._robot_view:
+            return
+        with self.lock:
+            self._end_point_edit()
+            pose = self.studio.point_pose(index, side)
+            self._edit = (index, side)
+            self._edit_gizmo = self.server.scene.add_transform_controls(
+                "/edit_point", scale=0.1, position=pose.translation, wxyz=gc.wxyz_of(pose))
+            self._edit_gizmo.on_drag_end(lambda _: self._on_point_dragged())
+            it = self.studio.intents[index]
+            self._say(f"editing step {index + 1} ({it.name}, {side}): drag the point, release to re-plan")
+
+    def _on_point_dragged(self):
+        if self._edit is None:
+            return
+        index, side = self._edit
+        with self.lock:
+            target = gc.se3_from(self._edit_gizmo.position, self._edit_gizmo.wxyz)
+            try:
+                self.studio.move_point(index, side, target)
+                p = target.translation
+                self._say(f"step {index + 1} moved to ({p[0]:.2f}, {p[1]:.2f}, {p[2]:.2f}); later steps re-planned")
+            except StepError as e:
+                old = self.studio.point_pose(index, side)
+                self._edit_gizmo.position, self._edit_gizmo.wxyz = old.translation, gc.wxyz_of(old)
+                self._say(f"not moved: {e}")
+            self._refresh_list()
+
+    def _end_point_edit(self):
+        if self._edit_gizmo is not None:
+            self._edit_gizmo.remove()
+        self._edit_gizmo, self._edit = None, None
+
     def _on_ball(self):
+        self._set_ball_label(self.ball.position)
         if self._syncing:
             return
         self._syncing = True
@@ -662,6 +796,7 @@ class EditorApp:
         self._syncing = True
         try:
             self.ball.position = np.asarray(self.pick_xyz.value, dtype=float)
+            self._set_ball_label(self.ball.position)
         finally:
             self._syncing = False
 
@@ -681,6 +816,7 @@ class EditorApp:
         rot = gc.se3_from(self.gizmo.position, self.gizmo.wxyz).rotation
         obj = np.asarray(self.pick_xyz.value, dtype=float)
         self.ball.position = obj
+        self._set_ball_label(obj)
         self.studio.add_pick(self.side, obj, rot, self.pick_dir.value,
                              float(self.pick_dist.value), float(self.pick_lift.value))
         self.q, self.hands = self.studio.end_pose()
@@ -741,6 +877,49 @@ class EditorApp:
             self._playing = False
 
     # ── robot ──
+    def _show_robot(self, state: dict):
+        """Draw the measured pose (arms + waist) from the player's STATE lines."""
+        if not self._robot_view:
+            return
+        q_full = np.zeros(len(self.urdf_names))
+        for s in config.SIDES:
+            for name, v in zip(gc.arm_joint_names(s), state[s]):
+                if name in self.urdf_names:
+                    q_full[self.urdf_names.index(name)] = v
+        for name, v in zip(("waist_yaw_joint", "waist_roll_joint", "waist_pitch_joint"), state.get("waist", [])):
+            if name in self.urdf_names:
+                q_full[self.urdf_names.index(name)] = v
+        self.urdf.update_cfg(q_full)
+        for s in config.SIDES:
+            arm = self.studio.arms[s]
+            arm.fk(np.asarray(state[s], dtype=float))
+            wrist = arm.data.oMf[arm.model.getFrameId(f"{s}_wrist_yaw_link")]
+            for c in ("ok", "hit"):
+                h = self.capsules[s][c]
+                h.position, h.wxyz = wrist.translation, gc.wxyz_of(wrist)
+                h.visible = c == "ok"
+
+    def _set_robot_view(self, on: bool):
+        self._robot_view = on
+        if not on:
+            self._refresh(move_gizmo=True)        # back to the edit pose
+
+    def _on_live_view(self):
+        if self.live_view.value:
+            if self.runner.busy:
+                self._say("the player is busy; live view starts with the next run")
+                return
+            self._set_robot_view(True)
+            self.runner.monitor(self.iface.value.strip() or "eth0",
+                                lambda code, out: self._live_ended())
+            self._say("live robot view: the model follows G1 (read-only)")
+        else:
+            self.runner.stop_monitor()
+
+    def _live_ended(self):
+        if self.runner.mode != "play":
+            self._set_robot_view(False)
+
     def _robot_line(self, line: str):
         self.robot_log = (self.robot_log + [line])[-12:]
         self.robot_md.content = "```\n" + "\n".join(self.robot_log) + "\n```"
@@ -782,6 +961,8 @@ class EditorApp:
             self._say(str(e))
 
     def _after_dry(self, code: int):
+        if self.live_view.value:
+            self._on_live_view()
         ok = self.runner.dry_ok_for is not None
         self.run_btn.disabled = not ok
         self._say("dry run OK: Play on robot is enabled" if ok else "dry run refused: see the Robot log")
@@ -810,6 +991,7 @@ class EditorApp:
                 try:
                     self.robot_log = []
                     self.run_btn.disabled = True
+                    self._set_robot_view(True)
                     self.runner.play(self._run_signature(), self._run_args(), lambda code, out: self._after_run(code))
                     self._say("playing on the robot: STOP releases the arms")
                 except StepError as e:
@@ -821,6 +1003,9 @@ class EditorApp:
 
     def _after_run(self, code: int):
         self.run_btn.disabled = True
+        self._set_robot_view(False)
+        if self.live_view.value:
+            self._on_live_view()
         self._say("robot run finished" if code == 0 else f"robot run ended with code {code}: see the Robot log")
 
     def _on_stop(self):

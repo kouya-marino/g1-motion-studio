@@ -66,3 +66,27 @@ def test_only_one_process_at_a_time():
     with pytest.raises(editor.StepError, match="already running"):
         r.read_pose("eth0", lambda *a: None)
     r.stop()
+
+
+def test_state_lines_go_to_the_view_not_the_log():
+    lines, states = [], []
+    r = editor.RobotRunner(lines.append, player=FAKE, on_state=states.append)
+    r.monitor("eth0")
+    _wait(lambda: len(states) >= 3)
+    assert states[-1]["waist"] == [0, 0, 0] and not any(l.startswith("STATE") for l in lines)
+    r.stop_monitor()
+    _wait(lambda: not r.busy)
+
+
+def test_run_replaces_the_monitor_and_streams_state():
+    lines, states = [], []
+    r = editor.RobotRunner(lines.append, player=FAKE, on_state=states.append)
+    r.monitor("eth0")
+    _wait(lambda: len(states) >= 1)
+    done = threading.Event()
+    r.dry_run("s", ["x.json"], lambda c, o: done.set())     # monitor gives way
+    _wait(done.is_set)
+    assert r.dry_ok_for == "s"
+    r.play("s", ["x.json"], lambda *a: None)
+    _wait(lambda: any(st["left"][3] == 0.5 for st in states))  # --stream-state reached the view
+    assert r.mode == "play" and r.stop()

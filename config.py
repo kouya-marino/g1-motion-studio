@@ -75,7 +75,7 @@ RIGHT_HAND_PORT = os.environ.get("RIGHT_HAND_PORT", "/dev/ttyUSB2")  # VERIFY (c
 INSPIRE_OPEN_VALUE = 1000              # register value for fully open (0 = closed). VERIFY
 INSPIRE_THUMB_ROTATE_CLOSED = 150      # thumb rotation kept across the palm when "closed". VERIFY
 # Set to a reason string to refuse every real (non-dry-run) playback; "" allows it.
-REAL_ROBOT_LOCKOUT = "2026-10-22: first real run moved strangely and G1 almost fell; under investigation"
+REAL_ROBOT_LOCKOUT = ""   # unlocked 2026-10-22 for the supervised re-test after the waist fix
 ARM_SERVER_UNIT = "g1-armserver"       # must be stopped while the player runs (single rt/arm_sdk writer)
 
 # ── Editor ────────────────────────────────────────────────────────────────────────────────────
