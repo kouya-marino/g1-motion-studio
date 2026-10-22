@@ -146,3 +146,15 @@ def test_dry_run_sends_nothing(monkeypatch, seq):
     monkeypatch.setattr(player, "RobotIO", lambda *a, **k: io)
     assert player.main([EXAMPLE, "--dry-run"]) == 0
     assert io.writes == []
+
+
+def test_transitions_are_collision_checked(seq):
+    cc = collision.CollisionChecker()
+    clear = player.transition_problems(seq, {s: np.array(config.HOME[s]) for s in config.SIDES}, cc)
+    assert clear == []
+    import g1_core as gc
+    import pinocchio as pin
+    a = gc.G1Arms()["right"]
+    q_in, _ = a.solve(pin.SE3(a.fk(a.q_rest).rotation, np.array([0.05, 0.0, 0.25])), a.q_rest, position_only=True)
+    bad = player.transition_problems(seq, {"left": np.array(config.HOME["left"]), "right": q_in}, cc)
+    assert bad and any("collision" in p or "within" in p for p in bad)

@@ -195,6 +195,24 @@ class Player:
 
 # ── checks before anything moves ────────────────────────────────────────────────────────────────
 
+def transition_problems(seq: dict, q_meas, checker, back: bool = True):
+    """Self-collision of the moves only the player makes: measured pose -> first sample, and (unless
+    --no-return) last sample -> measured pose; both min-jerk over MOVE_TO_START_S."""
+    n = gc.n_samples(config.MOVE_TO_START_S)
+    first = {s: np.array(seq["steps"][0]["traj"][s][0]) for s in config.SIDES}
+    last = {s: np.array(seq["steps"][-1]["traj"][s][-1]) for s in config.SIDES}
+    moves = [("move to the first pose", q_meas, first)] + ([("return to the start pose", last, q_meas)] if back else [])
+    problems = []
+    now_hit = checker.check(q_meas)
+    if now_hit:
+        problems.append(f"the arms are already within {config.COLLISION_MARGIN * 100:.0f} cm of the body: {now_hit}")
+    for name, a, b in moves:
+        hit, frac = checker.check_traj({s: gc.joint_traj(a[s], b[s], n) for s in config.SIDES})
+        if hit:
+            problems.append(f"{name}: collision at {frac:.0%}: {hit}")
+    return problems
+
+
 def preflight(seq: dict, checker) -> None:
     problems = sq.safety_problems(seq, checker)
     if problems:
@@ -254,7 +272,8 @@ def main(argv=None) -> int:
         return 2
     try:
         seq = sq.validate_sequence(args.file)
-        preflight(seq, collision.CollisionChecker())
+        checker = collision.CollisionChecker()
+        preflight(seq, checker)
     except (sq.SequenceError, Abort) as e:
         print(e)
         return 2
@@ -281,6 +300,11 @@ def main(argv=None) -> int:
     if offset > config.MAX_START_OFFSET_DEG and not args.force_start:
         print(f"above {config.MAX_START_OFFSET_DEG} deg: move the arms closer or pass --force-start")
         return 2
+    problems = transition_problems(seq, q_meas, checker, back=not args.no_return)
+    if problems:
+        print("refusing to play:\n  " + "\n  ".join(problems))
+        return 2
+    print("collision check of the moves to the first pose and back: clear")
     if args.dry_run:
         print("dry run: nothing sent")
         return 0

@@ -584,22 +584,43 @@ class EditorApp:
             return
         threading.Thread(target=self._play, daemon=True).start()
 
+    def _animate(self, frames, duration: float):
+        """Show frames ({side: (n, 7)}) evenly over `duration` seconds in real time (frame k at k*dt)."""
+        n = len(frames["left"])
+        dt = duration / max(n - 1, 1)
+        t0 = time.perf_counter()
+        for k in range(n):
+            delay = t0 + k * dt - time.perf_counter()
+            if delay > 0:
+                time.sleep(delay)
+            self.q = {s: frames[s][k] for s in config.SIDES}
+            self._refresh(move_gizmo=True)
+
     def _play(self):
+        """Preview what the robot will do: start at home, play every step in real time, hold the end,
+        and (Return to start ticked) glide back to home like the player; then back to the edit pose."""
         self._playing = True
         saved = _copy_q(self.q)
+        home = _copy_q(self.studio.home)
         try:
+            self._say("preview: home")
+            self._animate({s: np.tile(home[s], (2, 1)) for s in config.SIDES}, 1.0)
             for it in list(self.studio.intents):
                 self._say(f"preview: {it.name}")
-                arrs = sq.step_arrays(it.built)
-                dt = it.duration / (len(arrs["left"]) - 1)
-                t0 = time.perf_counter()
-                for k in range(len(arrs["left"])):
-                    self.q = {s: arrs[s][k] for s in config.SIDES}
-                    self._refresh(move_gizmo=True)
-                    delay = t0 + (k + 1) * dt - time.perf_counter()
-                    if delay > 0:
-                        time.sleep(delay)
-            self._say("preview done")
+                self._animate(sq.step_arrays(it.built), it.duration)
+            end = _copy_q(self.q)
+            self._say("preview: hold")
+            self._animate({s: np.tile(end[s], (2, 1)) for s in config.SIDES}, 1.0)
+            warn = None
+            if self.ret.value:
+                self._say("preview: back to home")
+                n = gc.n_samples(config.MOVE_TO_START_S)
+                back = {s: gc.joint_traj(end[s], home[s], n) for s in config.SIDES}
+                hit, frac = self.studio.cc.check_traj(back)
+                if hit:
+                    warn = f"return to start collides at {frac:.0%}: {hit} (add a step back toward home)"
+                self._animate(back, config.MOVE_TO_START_S)
+            self._say(warn or "preview done")
         finally:
             self.q = saved
             self._refresh(move_gizmo=True)
