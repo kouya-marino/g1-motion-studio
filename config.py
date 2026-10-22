@@ -1,0 +1,72 @@
+"""Every tunable value of the G1 Upper-Body Motion Studio (G1). Values marked VERIFY must be
+confirmed on the real robot before they are trusted; see README "Items to verify"."""
+import os
+
+HERE = os.path.dirname(os.path.abspath(__file__))
+
+# ── Robot model ───────────────────────────────────────────────────────────────────────────────
+URDF_PATH = os.path.join(HERE, "robot", "g1_29dof.urdf")   # VERIFY: links to g1_29dof_rev_1_0.urdf; G1's hardware revision
+MESH_DIR = os.path.join(HERE, "robot")                     # package dir that contains meshes/
+ARM_JOINT_SUFFIXES = ("shoulder_pitch", "shoulder_roll", "shoulder_yaw", "elbow",
+                      "wrist_roll", "wrist_pitch", "wrist_yaw")  # order of the 7 values per arm
+SIDES = ("left", "right")
+MOTOR_INDEX = {"left": list(range(15, 22)), "right": list(range(22, 29))}  # LowCmd motor slots per arm
+WEIGHT_SLOT = 29                                           # motor_cmd[29].q = arm_sdk weight (0 robot, 1 ours)
+
+TCP_OFFSET = [0.12, 0.0, 0.0]          # m, wrist_yaw_link -> Inspire palm center. VERIFY
+HAND_CAPSULE_RADIUS = 0.045            # m, collision capsule for the Inspire hand. VERIFY
+HAND_CAPSULE_LENGTH = 0.14             # m, along the hand (+x of wrist_yaw_link). VERIFY
+COLLISION_MARGIN = 0.02                # m, minimum clearance to the body
+ENV_BOXES = []                         # optional static boxes: [{"center": [x, y, z], "size": [sx, sy, sz]}]
+
+# Relaxed rest posture for the IK null-space pull: G1's arm-server idle pose
+# (humanoid-g1 upper_body/arm_positions.py IdlePosition), mirrored between arms. VERIFY in preview.
+Q_REST = {
+    "left":  [0.25,  0.432, -0.01, 1.05,  0.08, 0.05,  0.01],
+    "right": [0.25, -0.432,  0.01, 1.05, -0.08, 0.05, -0.01],
+}
+HOME = {"left": [0.0] * 7, "right": [0.0] * 7}   # default home; the editor can replace it
+
+# ── IK ────────────────────────────────────────────────────────────────────────────────────────
+IK_DAMPING = 1e-3                      # lambda of the damped pseudo-inverse
+POSTURE_GAIN = 0.1                     # null-space pull strength toward Q_REST
+IK_MAX_ITER = 200                      # solve() iterations
+IK_LIVE_ITER = 50                      # iterations per gizmo drag event in the editor
+IK_TOL = 1e-4                          # stop when |6D error| is below this
+IK_ACCEPT_POS = 1e-3                   # m, a solution counts as reached within this ...
+IK_ACCEPT_ROT_DEG = 0.5                # ... and this (spec acceptance: 1 mm, 0.5 deg)
+IK_MAX_STEP = 0.2                      # rad, step norm clamp per iteration
+MAX_SAMPLE_JUMP = 0.15                 # rad, max joint change between line samples (IK branch flip)
+
+# ── Trajectories and playback ─────────────────────────────────────────────────────────────────
+TRAJ_RATE = 50                         # samples per second, stored in the file
+CONTROL_HZ = 250                       # player loop; drop to 100 if loop overruns
+HAND_HZ = 50                           # hand command rate
+KP_ARM = 60.0                          # shoulders + elbow (Unitree G1 arm example)
+KD_ARM = 1.5
+KP_WRIST = 40.0                        # wrists
+KD_WRIST = 1.5
+MAX_JOINT_SPEED = 3.0                  # rad/s, any step above is rejected (editor and player)
+WEIGHT_RAMP_S = 5.0                    # s, arm_sdk weight 0 -> 1
+RELEASE_RAMP_S = 3.0                   # s, weight -> 0 at the end / on abort
+MOVE_TO_START_S = 3.0                  # s, measured pose -> first sample (and back)
+MAX_START_OFFSET_DEG = 60              # abort unless --force-start
+MAX_TRACKING_ERR = 0.35                # rad, measured vs command
+TRACKING_ERR_TIME = 0.3                # s the error may last before abort
+LOWSTATE_TIMEOUT = 0.2                 # s without rt/lowstate during playback -> abort
+LOWSTATE_FIRST_TIMEOUT = 5.0           # s to wait for the first rt/lowstate
+SPEED_MIN, SPEED_MAX = 0.25, 1.0       # allowed --speed range
+
+# ── Inspire hands (G1: serial Modbus via humanoid-g1 inspire_hand, not DDS) ─────────────────
+HUMANOID_G1_DIR = os.environ.get(
+    "HUMANOID_G1_DIR", os.path.join(HERE, "..", "humanoid-g1"))   # provides the inspire_hand package
+LEFT_HAND_PORT = os.environ.get("LEFT_HAND_PORT", "/dev/ttyUSB1")    # VERIFY (config/humanoid-g1.env)
+RIGHT_HAND_PORT = os.environ.get("RIGHT_HAND_PORT", "/dev/ttyUSB2")  # VERIFY (config/humanoid-g1.env)
+INSPIRE_OPEN_VALUE = 1000              # register value for fully open (0 = closed). VERIFY
+INSPIRE_THUMB_ROTATE_CLOSED = 150      # thumb rotation kept across the palm when "closed". VERIFY
+ARM_SERVER_UNIT = "g1-armserver"       # must be stopped while the player runs (single rt/arm_sdk writer)
+
+# ── Editor ────────────────────────────────────────────────────────────────────────────────────
+EDITOR_HOST = "0.0.0.0"
+EDITOR_PORT = 8080
+SEQUENCE_DIR = os.path.join(HERE, "sequences")
