@@ -98,3 +98,28 @@ def test_hand_points(studio):
     assert np.allclose(studio.hand_end(grasp, "right"), [0.35, -0.20, 0.05], atol=1e-3)
     path = studio.hand_path("right")
     assert path.shape[1] == 3 and len(path) > 20
+
+
+def test_hand_rotation_points_along_approach(studio):
+    for side in config.SIDES:
+        assert np.allclose(studio.hand_rotation(side, "front")[:, 0], [1, 0, 0], atol=1e-3)
+        assert np.allclose(studio.hand_rotation(side, "above")[:, 0], [0, 0, -1], atol=1e-3)
+    assert np.allclose(studio.hand_rotation("right", "side")[:, 0], [0, 1, 0], atol=1e-3)
+    assert np.allclose(studio.hand_rotation("left", "side")[:, 0], [0, -1, 0], atol=1e-3)
+
+
+@pytest.mark.parametrize("obj, side", [([0.35, -0.20, 0.05], "right"), ([0.35, 0.20, 0.05], "left")])
+def test_plan_pick_chooses_arm_by_side(studio, obj, side):
+    got_side, approach = studio.plan_pick(obj, replace=True)
+    assert got_side == side
+    grasp_end = np.array(studio.intents[2].built["traj"][side][-1])         # end of approach
+    assert np.linalg.norm(studio.arms[side].fk(grasp_end).translation - obj) < 1e-3
+    assert sq.safety_problems(studio.to_sequence(), studio.cc) == []
+
+
+def test_plan_pick_unreachable_changes_nothing(studio):
+    build_example(studio)
+    before = list(studio.intents)
+    with pytest.raises(editor.StepError, match="no arm/approach"):
+        studio.plan_pick([1.5, 0.0, 0.0], replace=True)
+    assert studio.intents == before

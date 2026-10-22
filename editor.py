@@ -168,6 +168,38 @@ class Studio:
         new[3].end = _copy_q(new[2].end)
         self._commit(self.intents + new)
 
+    def hand_rotation(self, side: str, approach: str) -> np.ndarray:
+        """Hand orientation for an approach direction: the hand (wrist +x) points along the motion.
+        front: forward (+x); above: down (-z); side: across toward the body's midline."""
+        r_fwd = self.arms[side].fk(np.zeros(7)).rotation      # zero pose: hand points forward
+        if approach == "front":
+            return r_fwd
+        if approach == "above":
+            return pin.utils.rotate("y", np.pi / 2) @ r_fwd
+        return pin.utils.rotate("z", np.pi / 2 if side == "right" else -np.pi / 2) @ r_fwd
+
+    def plan_pick(self, obj_xyz, approach_dist: float = 0.10, lift: float = 0.08,
+                  replace: bool = False) -> Tuple[str, str]:
+        """Pick the object at obj_xyz automatically: the arm on the object's side first, then the
+        other; approaches front, above, side. The first candidate that is reachable, collision-free and
+        within the speed limit wins. Returns (arm, approach); nothing changes if none works."""
+        obj = np.asarray(obj_xyz, dtype=float)
+        sides = ["right", "left"] if obj[1] <= 0 else ["left", "right"]
+        saved_intents = list(self.intents)
+        if replace:
+            self.intents = []
+        tried = []
+        for side in sides:
+            for approach in APPROACH_DIRS:
+                try:
+                    self.add_pick(side, obj, self.hand_rotation(side, approach), approach, approach_dist, lift)
+                    return side, approach
+                except StepError as e:
+                    tried.append(f"{side}/{approach}: {e}")
+        self.intents = saved_intents
+        raise StepError("no arm/approach can pick there: " + "; ".join(tried[:3])
+                        + (" ..." if len(tried) > 3 else ""))
+
     # ── editing ──
     def delete_last(self) -> None:
         if self.intents:
@@ -364,8 +396,10 @@ class EditorApp:
                                                      color=col, opacity=0.6, visible=(c == "ok"))
                 for c, col in (("ok", self.BLUE), ("hit", self.RED))}
         self.tcp_marker = self.server.scene.add_icosphere("/tcp", radius=0.012, color=(255, 200, 0))
-        self.obj_marker = self.server.scene.add_icosphere("/object", radius=0.02, color=(40, 200, 90),
-                                                          visible=False)
+        # Picker ball: drag it to where the object is, then "Plan pick" (translation only).
+        self.ball = self.server.scene.add_transform_controls(
+            "/pick_ball", scale=0.12, disable_rotations=True, position=(0.35, -0.20, 0.05))
+        self.obj_marker = self.server.scene.add_icosphere("/pick_ball/sphere", radius=0.025, color=(40, 200, 90))
         self.gizmo = self.server.scene.add_transform_controls("/target", scale=0.15)
         self.server.on_client_connect(self._on_client)
         self.server.on_client_disconnect(self._on_client_gone)
@@ -411,6 +445,9 @@ class EditorApp:
             self.pick_dist = g.add_number("Approach distance (m)", 0.10, min=0.02, max=0.3, step=0.01)
             self.pick_lift = g.add_number("Lift height (m)", 0.08, min=0.0, max=0.3, step=0.01)
             self.pick_btn = g.add_button("Add pick (4 steps)")
+            g.add_markdown("Or drag the **green ball** to the object and let it plan:")
+            self.replace_seq = g.add_checkbox("Replace sequence", True)
+            self.plan_btn = g.add_button("Plan pick at ball", color="green")
         with g.add_folder("Sequence"):
             self.step_list = g.add_markdown("_no steps_")
             self.play_btn = g.add_button("Play preview")
@@ -447,6 +484,9 @@ class EditorApp:
             sl.on_update(lambda _, s=s: self.hands.__setitem__(s, float(self.hand_sliders[s].value)))
         self.add_btn.on_click(lambda _: self._guard(self._on_add))
         self.pick_btn.on_click(lambda _: self._guard(self._on_pick))
+        self.plan_btn.on_click(lambda _: self._guard(self._on_plan, None))
+        self.ball.on_update(lambda _: self._on_ball())
+        self.pick_xyz.on_update(lambda _: self._on_pick_xyz())
         self.play_btn.on_click(lambda _: self._on_play())
         self.del_btn.on_click(lambda _: self._guard(self.studio.delete_last, "deleted last step"))
         self.up_btn.on_click(lambda _: self._guard(lambda: self.studio.move(int(self.sel.value) - 1, -1), "moved"))
@@ -607,10 +647,40 @@ class EditorApp:
                                       self.hands, dur)
         self._say(f"added '{name}'")
 
+    def _on_ball(self):
+        if self._syncing:
+            return
+        self._syncing = True
+        try:
+            self.pick_xyz.value = tuple(round(float(v), 3) for v in self.ball.position)
+        finally:
+            self._syncing = False
+
+    def _on_pick_xyz(self):
+        if self._syncing:
+            return
+        self._syncing = True
+        try:
+            self.ball.position = np.asarray(self.pick_xyz.value, dtype=float)
+        finally:
+            self._syncing = False
+
+    def _on_plan(self):
+        obj = np.asarray(self.ball.position, dtype=float)
+        self._say("planning ...")
+        side, approach = self.studio.plan_pick(obj, float(self.pick_dist.value), float(self.pick_lift.value),
+                                               replace=bool(self.replace_seq.value))
+        self.side = side
+        self.arm_dd.value = side
+        self.q, self.hands = self.studio.end_pose()
+        self._refresh(move_gizmo=True)
+        self._say(f"planned: {side} arm from the {approach}, object ({obj[0]:.2f}, {obj[1]:.2f}, {obj[2]:.2f}); "
+                  "Play preview to check")
+
     def _on_pick(self):
         rot = gc.se3_from(self.gizmo.position, self.gizmo.wxyz).rotation
         obj = np.asarray(self.pick_xyz.value, dtype=float)
-        self.obj_marker.position, self.obj_marker.visible = obj, True
+        self.ball.position = obj
         self.studio.add_pick(self.side, obj, rot, self.pick_dir.value,
                              float(self.pick_dist.value), float(self.pick_lift.value))
         self.q, self.hands = self.studio.end_pose()
