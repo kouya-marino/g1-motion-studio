@@ -107,8 +107,19 @@ def state_dict(io, arms) -> dict:
     return d
 
 
+def say(*args, **kwargs) -> None:
+    """print() that never raises: a closed stdout (editor gone) must not skip the release."""
+    try:
+        print(*args, **kwargs)
+    except OSError:
+        pass
+
+
 def print_state(d: dict) -> None:
-    print("STATE " + json.dumps(d), flush=True)
+    try:
+        print("STATE " + json.dumps(d), flush=True)
+    except OSError as e:                       # the editor reading our stdout is gone: nobody watches
+        raise Abort(f"state output closed ({e})")
 
 
 def monitor(io) -> int:
@@ -126,7 +137,7 @@ def monitor(io) -> int:
                 quiet_since = None
                 print_state(state_dict(io, st[1]))
             time.sleep(STATE_PERIOD)
-    except KeyboardInterrupt:
+    except (KeyboardInterrupt, Abort):
         return 0
 
 
@@ -327,7 +338,7 @@ def main(argv=None) -> int:
     if not args.file:
         ap.error("a sequence file is required")
 
-    if not args.dry_run and not args.read_pose and not args.monitor and not args.sim and config.REAL_ROBOT_LOCKOUT:
+    if not args.dry_run and not args.sim and config.REAL_ROBOT_LOCKOUT:
         print("real-robot playback is disabled (config.REAL_ROBOT_LOCKOUT): "
               + config.REAL_ROBOT_LOCKOUT)
         return 2
@@ -390,27 +401,27 @@ def main(argv=None) -> int:
         raise Abort("SIGTERM")
     signal.signal(signal.SIGTERM, on_term)
 
-    player = Player(io, hands, speed=args.speed, state_out=print_state if args.stream_state else None)
+    player = Player(io, hands, speed=args.speed, log=say, state_out=print_state if args.stream_state else None)
     code = 0
     try:
         player.run(seq, q_meas, back=not args.no_return)
-        print("done")
+        say("done")
     except (Abort, KeyboardInterrupt) as e:
-        print(f"aborted: {e or 'Ctrl+C'}")
+        say(f"aborted: {e or 'Ctrl+C'}")
         code = 1
     finally:
         signal.signal(signal.SIGINT, signal.SIG_IGN)       # a second Ctrl+C must not cut the release
         signal.signal(signal.SIGTERM, signal.SIG_IGN)
-        print(f"releasing arms over {config.RELEASE_RAMP_S:.0f} s ...")
+        say(f"releasing arms over {config.RELEASE_RAMP_S:.0f} s ...")   # say(): never raises
         player.release()
         if hands is not None:
             hands.close()
             if hands.errors:
-                print("hand errors:", *hands.errors[:5], sep="\n  ")
-        print(f"released. worst loop overrun {player.worst_overrun * 1000:.1f} ms, "
-              f"{player.overruns_5ms} overruns above 5 ms")
+                say("hand errors:", *hands.errors[:5], sep="\n  ")
+        say(f"released. worst loop overrun {player.worst_overrun * 1000:.1f} ms, "
+            f"{player.overruns_5ms} overruns above 5 ms")
         if player.overruns_5ms > 0.01 * config.CONTROL_HZ * total:
-            print("frequent overruns: set CONTROL_HZ = 100 in config.py")
+            say("frequent overruns: set CONTROL_HZ = 100 in config.py")
     return code
 
 

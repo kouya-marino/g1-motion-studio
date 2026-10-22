@@ -201,3 +201,26 @@ def test_run_streams_state_for_the_live_view(seq):
     expected = clock.t / player.STATE_PERIOD
     assert 0.8 * expected < len(got) <= expected + 2          # ~20 Hz
     assert got[0]["waist"] == [0.01, 0.0, -0.02] and len(got[0]["right"]) == 7
+
+
+def test_closed_editor_pipe_aborts_and_still_releases(seq, monkeypatch):
+    """Regression: if the editor reading our stdout dies, the run must stop AND release smoothly."""
+    import builtins
+
+    def broken(*a, **k):
+        raise BrokenPipeError("editor gone")
+    monkeypatch.setattr(builtins, "print", broken)
+    player.say("this must not raise")                        # say() swallows it
+    with pytest.raises(player.Abort, match="state output closed"):
+        player.print_state({"left": [0] * 7})
+    clock = Clock()
+    io = FakeIO(clock, _measured(seq))
+    # the editor dies 7 s into the run (weight is 1, the arms are moving)
+    out = lambda d: player.print_state(d) if clock.t > 7.0 else None
+    p = player.Player(io, now=clock.now, sleep=clock.sleep, log=player.say, state_out=out)
+    with pytest.raises(player.Abort):
+        p.run(seq, _measured(seq))
+    assert p.weight == 1.0
+    p.release()
+    w = [x[2] for x in io.writes]
+    assert w[-1] == 0.0 and max(abs(a - b) for a, b in zip(w, w[1:])) < 0.01   # smooth, no jump

@@ -310,8 +310,7 @@ class Studio:
     def moved_sides(self, it: Intent) -> List[str]:
         """Arms that move during a step."""
         arrs = sq.step_arrays(it.built)
-        return [s for s in config.SIDES if np.max(np.abs(arrs[s][-1] - arrs[s][0])) > 1e-3
-                or np.max(np.ptp(arrs[s], axis=0)) > 1e-3]
+        return [s for s in config.SIDES if np.max(np.ptp(arrs[s], axis=0)) > 1e-3]
 
     def hand_end(self, it: Intent, side: str) -> np.ndarray:
         """TCP (palm centre) position at the end of a step, pelvis frame, metres."""
@@ -348,23 +347,35 @@ class RobotRunner:
         self.proc: Optional[subprocess.Popen] = None
         self.mode: Optional[str] = None          # "monitor", "dry", "play", "pose"
         self.dry_ok_for: Optional[str] = None
+        # GUI callbacks run on viser's thread pool and the pump threads restart the live view: without
+        # this lock two spawns could interleave and orphan a robot run that stop() then cannot reach.
+        self._lock = threading.RLock()
 
     @property
     def busy(self) -> bool:
         return self.proc is not None and self.proc.poll() is None
 
     def _spawn(self, args: List[str], on_done=None, mode: str = "") -> None:
-        if self.busy and self.mode == "monitor":
-            self.mode = mode                      # set first: the monitor's end callback sees the new run
-            self._kill(self.proc)                 # the live view gives way to real work
-        if self.busy:
-            raise StepError("the player is already running")
-        self.mode = mode
-        self.proc = subprocess.Popen([sys.executable, "-u", self.player] + args, cwd=config.HERE,
-                                     stdout=subprocess.PIPE, stderr=subprocess.STDOUT, text=True,
-                                     start_new_session=True)    # Ctrl+C in the editor's terminal
-                                                                # does not reach it; stop() does
-        proc = self.proc
+        with self._lock:
+            if self.busy and self.mode == "monitor":
+                self.mode = mode                  # set first: the monitor's end callback sees the new run
+                self._kill(self.proc)             # the live view gives way to real work
+            if self.busy:
+                raise StepError("the player is already running")
+            self.mode = mode
+            self.proc = subprocess.Popen([sys.executable, "-u", self.player] + args, cwd=config.HERE,
+                                         stdout=subprocess.PIPE, stderr=subprocess.STDOUT, text=True,
+                                         start_new_session=True)    # Ctrl+C in the editor's terminal
+                                                                    # does not reach it; stop() does
+            proc = self.proc
+
+        def call(fn, *a):
+            # Never let a callback kill this thread: an undrained pipe would block the player's
+            # prints inside its control loop (and its release) mid-motion.
+            try:
+                fn(*a)
+            except Exception as e:
+                print(f"robot runner: callback failed: {e!r}", file=sys.stderr)
 
         def pump():
             out = []
@@ -372,17 +383,14 @@ class RobotRunner:
                 line = line.rstrip()
                 if line.startswith("STATE "):
                     if self.on_state:
-                        try:
-                            self.on_state(json.loads(line[6:]))
-                        except ValueError:
-                            pass
+                        call(lambda: self.on_state(json.loads(line[6:])))
                     continue
                 if line and "UserWarning" not in line and not line.startswith("  self.geom"):
                     out.append(line)
-                    self.on_line(line)
+                    call(self.on_line, line)
             code = proc.wait()
             if on_done:
-                on_done(code, out)
+                call(on_done, code, out)
         threading.Thread(target=pump, daemon=True).start()
 
     def dry_run(self, sig: str, args: List[str], on_done) -> None:
@@ -414,24 +422,35 @@ class RobotRunner:
         self._spawn(["--monitor", "--iface", iface], on_done, "monitor")
 
     def stop_monitor(self) -> None:
-        if self.busy and self.mode == "monitor":
-            self._kill(self.proc)
+        with self._lock:
+            if self.busy and self.mode == "monitor":
+                self._kill(self.proc)
 
     @staticmethod
-    def _kill(proc, timeout: float = 3.0) -> None:
+    def _signal(proc, sig) -> bool:
+        """Signal the process group; False if it is already gone (reaped by its pump thread)."""
+        try:
+            os.killpg(proc.pid, sig)
+            return True
+        except ProcessLookupError:
+            return False
+
+    @classmethod
+    def _kill(cls, proc, timeout: float = 3.0) -> None:
         """End a READ-ONLY process (monitor): SIGINT, then SIGKILL. Never used for a robot run."""
-        os.killpg(proc.pid, signal.SIGINT)
+        if not cls._signal(proc, signal.SIGINT):
+            return
         try:
             proc.wait(timeout=timeout)
         except subprocess.TimeoutExpired:
-            os.killpg(proc.pid, signal.SIGKILL)
+            cls._signal(proc, signal.SIGKILL)
             proc.wait()
 
     def stop(self) -> bool:
-        if self.busy and self.mode != "monitor":
-            os.killpg(self.proc.pid, signal.SIGINT)
-            return True
-        return False
+        with self._lock:
+            if self.busy and self.mode != "monitor":
+                return self._signal(self.proc, signal.SIGINT)
+            return False
 
 
 # ── GUI ──────────────────────────────────────────────────────────────────────────────────────────
@@ -486,6 +505,10 @@ class EditorApp:
         self._edit_gizmo = None
         self._seq_nodes = []
         self.runner = RobotRunner(self._robot_line, on_state=self._show_robot)
+        # _show_robot runs on the runner's pump thread: own pinocchio Data, so it never races the
+        # IK/FK of GUI callbacks that use arm.data
+        self._view_data = {s: self.studio.arms[s].model.createData() for s in config.SIDES}
+        self._sig_cache = None                   # (intents list, home dict, json of both)
         self._robot_view = False                 # 3D model shows the real robot (run or live view)
         self._build_gui()
         self._refresh(move_gizmo=True)
@@ -643,7 +666,9 @@ class EditorApp:
 
     PATH_COLOR = {"right": (255, 140, 0), "left": (0, 170, 200)}
 
-    def _refresh_list(self):
+    def _refresh_list(self, keep_edit: bool = False):
+        if not keep_edit:
+            self._end_point_edit()               # step indices may have changed: (index, side) is stale
         self._invalidate_dry()
         lines = []
         for h in self._seq_nodes:
@@ -760,10 +785,10 @@ class EditorApp:
             self._say(f"editing step {index + 1} ({it.name}, {side}): drag the point, release to re-plan")
 
     def _on_point_dragged(self):
-        if self._edit is None:
-            return
-        index, side = self._edit
         with self.lock:
+            if self._edit is None:               # edit ended (step list changed) meanwhile
+                return
+            index, side = self._edit
             target = gc.se3_from(self._edit_gizmo.position, self._edit_gizmo.wxyz)
             try:
                 self.studio.move_point(index, side, target)
@@ -773,7 +798,7 @@ class EditorApp:
                 old = self.studio.point_pose(index, side)
                 self._edit_gizmo.position, self._edit_gizmo.wxyz = old.translation, gc.wxyz_of(old)
                 self._say(f"not moved: {e}")
-            self._refresh_list()
+            self._refresh_list(keep_edit=True)
 
     def _end_point_edit(self):
         if self._edit_gizmo is not None:
@@ -891,9 +916,9 @@ class EditorApp:
                 q_full[self.urdf_names.index(name)] = v
         self.urdf.update_cfg(q_full)
         for s in config.SIDES:
-            arm = self.studio.arms[s]
-            arm.fk(np.asarray(state[s], dtype=float))
-            wrist = arm.data.oMf[arm.model.getFrameId(f"{s}_wrist_yaw_link")]
+            arm, data = self.studio.arms[s], self._view_data[s]
+            pin.framesForwardKinematics(arm.model, data, np.asarray(state[s], dtype=float))
+            wrist = data.oMf[arm.model.getFrameId(f"{s}_wrist_yaw_link")]
             for c in ("ok", "hit"):
                 h = self.capsules[s][c]
                 h.position, h.wxyz = wrist.translation, gc.wxyz_of(wrist)
@@ -910,8 +935,13 @@ class EditorApp:
                 self._say("the player is busy; live view starts with the next run")
                 return
             self._set_robot_view(True)
-            self.runner.monitor(self.iface.value.strip() or "eth0",
-                                lambda code, out: self._live_ended())
+            try:
+                self.runner.monitor(self.iface.value.strip() or "eth0",
+                                    lambda code, out: self._live_ended())
+            except (StepError, OSError) as e:
+                self._set_robot_view(False)
+                self._say(f"live view not started: {e}")
+                return
             self._say("live robot view: the model follows G1 (read-only)")
         else:
             self.runner.stop_monitor()
@@ -940,12 +970,17 @@ class EditorApp:
         return args
 
     def _run_signature(self) -> str:
-        try:
-            seq = self.studio.to_sequence()
-        except StepError:
-            return ""
-        seq = dict(seq, created="")
-        return json.dumps([seq["home"], seq["steps"], self._run_args()], sort_keys=True)
+        # Studio replaces (never mutates) its intents list and home dict on every change, so the
+        # dense-trajectory JSON is rebuilt only when they change, not on every keystroke/refresh.
+        intents, home = self.studio.intents, self.studio.home
+        c = self._sig_cache
+        if c is None or c[0] is not intents or c[1] is not home:
+            try:
+                seq = self.studio.to_sequence()
+            except StepError:
+                return ""
+            c = self._sig_cache = (intents, home, json.dumps([seq["home"], seq["steps"]], sort_keys=True))
+        return c[2] + json.dumps(self._run_args())
 
     def _on_dry_run(self):
         try:
@@ -1016,6 +1051,8 @@ class EditorApp:
 
     def _on_robot_pose(self):
         def done(pose, out):
+            if self.live_view.value:
+                self._on_live_view()             # reading the pose replaced the live view
             if not pose:
                 self._say("could not read the robot pose: " + (out[-1] if out else "no output"))
                 return
