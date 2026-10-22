@@ -177,3 +177,12 @@ def test_set_hand_end_carries_to_next_step(studio):
     studio.set_hand_end(0, "left", 0.0)                     # close the left hand after 'raise'
     assert studio.intents[0].hand_end["left"] == 0.0
     assert studio.intents[1].built["hand_start"]["left"] == 0.0
+
+
+def test_clear_keeps_home(studio):
+    build_example(studio)
+    home = {s: studio.home[s].copy() for s in config.SIDES}
+    studio.clear()
+    assert studio.intents == [] and all(np.array_equal(home[s], studio.home[s]) for s in config.SIDES)
+    with pytest.raises(editor.StepError, match="nothing to save"):
+        studio.to_sequence()

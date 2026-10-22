@@ -297,6 +297,10 @@ class Studio:
         if self.intents:
             self.intents = self.intents[:-1]
 
+    def clear(self) -> None:
+        """New sequence: no steps (home is kept)."""
+        self.intents = []
+
     def delete(self, index: int) -> None:
         """Delete any step; the following ones are rebuilt from the new predecessor (all or nothing)."""
         if not 0 <= index < len(self.intents):
@@ -606,6 +610,7 @@ class EditorApp:
         # always visible: what just happened, and STOP
         self.status = g.add_markdown("**Status:** ready")             # wraps: long reasons stay readable
         self.stop_btn = g.add_button("STOP robot", color="red", hint="Releases the arms smoothly over 3 s")
+        self.reset_grp = g.add_button_group("Reset", ["New sequence", "Arm to home", "View"])
         tabs = g.add_tab_group()
 
         # ── Build: where the hand should go ──
@@ -717,9 +722,53 @@ class EditorApp:
         self.dry_btn.on_click(lambda _: self._on_dry_run())
         self.run_btn.on_click(lambda ev: self._on_play_robot(ev.client))
         self.stop_btn.on_click(lambda _: self._on_stop())
+        self.reset_grp.on_click(lambda ev: self._on_reset(ev.target.value, ev.client))
         for h in (self.speed, self.use_hands, self.ret, self.iface):
             h.on_update(lambda _: self._invalidate_dry())
         self.live_view.on_update(lambda _: self._on_live_view())
+
+    # ── reset row ──
+    def _on_reset(self, which: str, client):
+        if which == "View":
+            if client is not None:
+                self._on_client(client)
+            return
+        if self._playing:
+            self._say("preview is playing")
+            return
+        if which == "Arm to home":
+            with self.lock:
+                self._end_point_edit()
+                self.q = _copy_q(self.studio.home)
+                self._refresh(move_gizmo=True)
+                self._say("arms back to home")
+            return
+        if which == "New sequence":
+            n = len(self.studio.intents)
+            if n == 0:
+                self._say("the sequence is already empty")
+                return
+            with client.gui.add_modal("New sequence?") as modal:
+                client.gui.add_markdown(f"Clear all **{n} steps**? Home, ball and file name stay. "
+                                        "Not saved changes are lost.")
+                yes = client.gui.add_button("Clear", color="red")
+                no = client.gui.add_button("Cancel")
+
+                @yes.on_click
+                def _(_ev):
+                    modal.close()
+                    with self.lock:
+                        self._end_point_edit()
+                        self.studio.clear()
+                        self.q = _copy_q(self.studio.home)
+                        self._refresh(move_gizmo=True)
+                        self._refresh_list()
+                        self._select(None)
+                        self._say("new sequence: no steps")
+
+                @no.on_click
+                def _(_ev):
+                    modal.close()
 
     # ── step card ──
     def _selected(self) -> Optional[int]:
