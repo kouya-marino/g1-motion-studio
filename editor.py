@@ -297,6 +297,21 @@ class Studio:
         if self.intents:
             self.intents = self.intents[:-1]
 
+    def delete(self, index: int) -> None:
+        """Delete any step; the following ones are rebuilt from the new predecessor (all or nothing)."""
+        if not 0 <= index < len(self.intents):
+            raise StepError("no such step")
+        self._commit(self.intents[:index] + self.intents[index + 1:])
+
+    def set_hand_end(self, index: int, side: str, value: float) -> None:
+        """Hand state (1 open, 0 closed) at the end of a step; the next step starts from it."""
+        if not 0 <= index < len(self.intents):
+            raise StepError("no such step")
+        new = list(self.intents)
+        new[index] = copy.copy(new[index])
+        new[index].hand_end = dict(new[index].hand_end, **{side: float(value)})
+        self._commit(new)
+
     def move(self, index: int, delta: int) -> None:
         j = index + delta
         if not (0 <= index < len(self.intents) and 0 <= j < len(self.intents)):
@@ -588,72 +603,85 @@ class EditorApp:
     # ── GUI layout ──
     def _build_gui(self):
         g = self.server.gui
-        with g.add_folder("Robot info"):
-            g.add_markdown(
-                "Origin **(0, 0, 0) = pelvis**; positions in metres: **x** forward, **y** left, **z** up.\n\n"
-                "| | |\n|---|---|\n"
-                f"| Height (sole to head) | {config.ROBOT_HEIGHT:.2f} m |\n"
-                f"| Origin above floor (standing) | {config.PELVIS_HEIGHT:.2f} m |\n"
-                f"| Shoulders above origin | {config.SHOULDER_HEIGHT:.2f} m |\n"
-                f"| Shoulder joints apart | {config.SHOULDER_WIDTH:.2f} m |\n"
-                f"| Arm reach (shoulder to palm) | {config.ARM_REACH:.2f} m |\n\n"
-                "Floor height in the pelvis frame: z = "
-                f"{-config.PELVIS_HEIGHT:+.2f}. A table 0.75 m high is at z = {0.75 - config.PELVIS_HEIGHT:+.2f}.")
-        with g.add_folder("Pose"):
-            self.arm_dd = g.add_dropdown("Arm", list(config.SIDES), initial_value=self.side)
-            self.xyz = g.add_vector3("Hand xyz (m)", (0.3, -0.2, 0.1), step=0.01)
-            self.move_btn = g.add_button("Move hand to xyz")
-            self.sliders = []
-            for i, suffix in enumerate(config.ARM_JOINT_SUFFIXES):
-                lo, hi = self.studio.arms[self.side].lower[i], self.studio.arms[self.side].upper[i]
-                self.sliders.append(g.add_slider(suffix, float(lo), float(hi), 0.01, float(self.q[self.side][i])))
-        with g.add_folder("Hands"):
-            self.hand_sliders = {s: g.add_slider(f"{s} hand (1 open, 0 closed)", 0.0, 1.0, 0.05, 1.0)
-                                 for s in config.SIDES}
-        with g.add_folder("Add step"):
-            self.step_name = g.add_text("Name", "step")
-            self.step_kind = g.add_dropdown("Motion", ["joint (fast)", "line (precise)"])
-            self.step_dur = g.add_number("Duration (s)", 1.0, min=0.2, max=30.0, step=0.1)
-            self.add_btn = g.add_button("Add step")
-        with g.add_folder("Pick helper"):
-            self.pick_xyz = g.add_vector3("Object xyz (m)", (0.35, -0.20, 0.05), step=0.01)
-            self.pick_dir = g.add_dropdown("Approach from", list(APPROACH_DIRS))
+        # always visible: what just happened, and STOP
+        self.status = g.add_markdown("**Status:** ready")             # wraps: long reasons stay readable
+        self.stop_btn = g.add_button("STOP robot", color="red", hint="Releases the arms smoothly over 3 s")
+        tabs = g.add_tab_group()
+
+        # ── Build: where the hand should go ──
+        with tabs.add_tab("Build"):
+            g.add_markdown("Drag the **green ball** to the object, then plan the pick.")
+            self.pick_xyz = g.add_vector3("Ball xyz (m)", (0.35, -0.20, 0.05), step=0.01)
             self.pick_dist = g.add_number("Approach distance (m)", 0.10, min=0.02, max=0.3, step=0.01)
             self.pick_lift = g.add_number("Lift height (m)", 0.08, min=0.0, max=0.3, step=0.01)
-            self.pick_btn = g.add_button("Add pick (4 steps)")
-            g.add_markdown("Or drag the **green ball** to the object and let it plan:")
-            self.replace_seq = g.add_checkbox("Replace sequence", True)
+            self.replace_seq = g.add_checkbox("Replace sequence", True, hint="Off: add the pick after the current steps")
             self.plan_btn = g.add_button("Plan pick at ball", color="green")
-        with g.add_folder("Sequence"):
+            with g.add_folder("Move the hand"):
+                self.arm_dd = g.add_dropdown("Arm", list(config.SIDES), initial_value=self.side)
+                self.xyz = g.add_vector3("Hand xyz (m)", (0.3, -0.2, 0.1), step=0.01)
+                self.move_btn = g.add_button("Move hand to xyz")
+                self.hand_sliders = {s: g.add_slider(f"{s} hand (1 open, 0 closed)", 0.0, 1.0, 0.05, 1.0)
+                                     for s in config.SIDES}
+            with g.add_folder("Add step"):
+                self.step_name = g.add_text("Name", "step")
+                self.step_kind = g.add_dropdown("Motion", ["joint (fast)", "line (precise)"])
+                self.step_dur = g.add_number("Duration (s)", 1.0, min=0.2, max=30.0, step=0.1)
+                self.add_btn = g.add_button("Add step")
+            with g.add_folder("Advanced", expand_by_default=False):
+                self.sliders = []
+                for i, suffix in enumerate(config.ARM_JOINT_SUFFIXES):
+                    lo, hi = self.studio.arms[self.side].lower[i], self.studio.arms[self.side].upper[i]
+                    self.sliders.append(g.add_slider(suffix, float(lo), float(hi), 0.01, float(self.q[self.side][i])))
+                self.pick_dir = g.add_dropdown("Manual pick: approach", list(APPROACH_DIRS))
+                self.pick_btn = g.add_button("Manual pick (arm + gizmo orientation)")
+                self.home_btn = g.add_button("Use editor pose as home")
+
+        # ── Sequence: what the robot will do ──
+        with tabs.add_tab("Sequence"):
             self.step_list = g.add_markdown("_no steps_")
             self.play_btn = g.add_button("Play preview")
-            self.del_btn = g.add_button("Delete last")
-            self.sel = g.add_number("Step #", 1, min=1, step=1)
-            self.up_btn = g.add_button("Move step up")
-            self.down_btn = g.add_button("Move step down")
-            self.new_dur = g.add_number("New duration (s)", 1.0, min=0.2, max=30.0, step=0.1)
-            self.dur_btn = g.add_button("Set duration of step #")
-            g.add_markdown("Click a step's point in 3D to drag it; release to re-plan.")
-            self.stop_edit_btn = g.add_button("Stop editing point")
-            self.home_btn = g.add_button("Use current pose as home")
-            self.file_name = g.add_text("File name", "example_pick")
-            self.save_btn = g.add_button("Save")
-            self.load_btn = g.add_button("Load")
-        with g.add_folder("Robot"):
-            g.add_markdown("Plays the current sequence on G1 with `player.py` (stop **g1-armserver** first). "
-                           "Dry run, then Play; **STOP** releases the arms smoothly.")
-            self.iface = g.add_text("DDS interface", "eth0")
+            with g.add_folder("Selected step"):
+                g.add_markdown("Select here or **click a point in 3D**.")
+                self.step_sel = g.add_dropdown("Step", ["(none)"])
+                self.card_dur = g.add_number("Duration (s)", 1.0, min=0.2, max=30.0, step=0.1)
+                self.card_dur_btn = g.add_button("Set duration")
+                self.card_hand = {s: g.add_dropdown(f"{s} hand at end", ["open", "closed"]) for s in config.SIDES}
+                self.card_up = g.add_button("↑ earlier")
+                self.card_down = g.add_button("↓ later")
+                self.card_drag = g.add_button("Drag its point in 3D")
+                self.card_del = g.add_button("Delete step", color="red")
+            with g.add_folder("Home (start pose)"):
+                self.home_md = g.add_markdown("Home: **standing pose** (default)")
+                self.pose_btn = g.add_button("Use robot pose")
+                self.home_reset_btn = g.add_button("Reset to standing")
+            with g.add_folder("File"):
+                self.file_name = g.add_text("File name", "example_pick")
+                self.save_btn = g.add_button("Save")
+                self.load_btn = g.add_button("Load")
+
+        # ── Robot: play it on G1 ──
+        with tabs.add_tab("Robot"):
+            g.add_markdown("Stop **g1-armserver** first. Dry run, then Play; **STOP** (top) releases the arms.")
             self.speed = g.add_slider("Speed", config.SPEED_MIN, config.SPEED_MAX, 0.05, config.SPEED_MIN)
-            self.use_hands = g.add_checkbox("Use hands", False)
             self.ret = g.add_checkbox("Return to start", True)
-            self.pose_btn = g.add_button("Use robot pose as home")
             self.dry_btn = g.add_button("Dry run")
             self.run_btn = g.add_button("Play on robot", color="orange", disabled=True)
-            self.stop_btn = g.add_button("STOP", color="red")
             self.live_view = g.add_checkbox("Live robot view", False,
                                             hint="3D model follows the real robot (read-only)")
             self.robot_md = g.add_markdown("_idle_")
-        self.status = g.add_text("Status", "ready", disabled=True)
+            with g.add_folder("Settings", expand_by_default=False):
+                self.iface = g.add_text("DDS interface", "eth0")
+                self.use_hands = g.add_checkbox("Use hands", False)
+            with g.add_folder("Info", expand_by_default=False):
+                g.add_markdown(
+                    "Origin **(0, 0, 0) = pelvis**; metres: **x** forward, **y** left, **z** up.\n\n"
+                    "| | |\n|---|---|\n"
+                    f"| Height (sole to head) | {config.ROBOT_HEIGHT:.2f} m |\n"
+                    f"| Origin above floor (standing) | {config.PELVIS_HEIGHT:.2f} m |\n"
+                    f"| Shoulders above origin | {config.SHOULDER_HEIGHT:.2f} m |\n"
+                    f"| Shoulder joints apart | {config.SHOULDER_WIDTH:.2f} m |\n"
+                    f"| Arm reach (shoulder to palm) | {config.ARM_REACH:.2f} m |\n\n"
+                    f"Floor: z = {-config.PELVIS_HEIGHT:+.2f}. A 0.75 m table top: z = {0.75 - config.PELVIS_HEIGHT:+.2f}.")
 
         self.arm_dd.on_update(lambda _: self._on_arm())
         self.gizmo.on_update(lambda _: self._on_gizmo())
@@ -665,16 +693,23 @@ class EditorApp:
         self.add_btn.on_click(lambda _: self._guard(self._on_add))
         self.pick_btn.on_click(lambda _: self._guard(self._on_pick))
         self.plan_btn.on_click(lambda _: self._guard(self._on_plan, None))
-        self.stop_edit_btn.on_click(lambda _: self._end_point_edit())
         self.ball.on_update(lambda _: self._on_ball())
         self.pick_xyz.on_update(lambda _: self._on_pick_xyz())
         self.play_btn.on_click(lambda _: self._on_play())
-        self.del_btn.on_click(lambda _: self._guard(self.studio.delete_last, "deleted last step"))
-        self.up_btn.on_click(lambda _: self._guard(lambda: self.studio.move(int(self.sel.value) - 1, -1), "moved"))
-        self.down_btn.on_click(lambda _: self._guard(lambda: self.studio.move(int(self.sel.value) - 1, 1), "moved"))
-        self.dur_btn.on_click(lambda _: self._guard(
-            lambda: self.studio.set_duration(int(self.sel.value) - 1, float(self.new_dur.value)), "duration set"))
-        self.home_btn.on_click(lambda _: self._guard(lambda: self.studio.set_home(self.q), "home set"))
+        # step card
+        self.step_sel.on_update(lambda _: self._on_step_selected())
+        self.card_dur_btn.on_click(lambda _: self._card(lambda i: self.studio.set_duration(i, float(self.card_dur.value)),
+                                                       "duration set"))
+        for s, dd in self.card_hand.items():
+            dd.on_update(lambda _, s=s: self._on_card_hand(s))
+        self.card_up.on_click(lambda _: self._card(lambda i: self.studio.move(i, -1), "moved earlier", -1))
+        self.card_down.on_click(lambda _: self._card(lambda i: self.studio.move(i, 1), "moved later", 1))
+        self.card_del.on_click(lambda _: self._card(self.studio.delete, "step deleted", None))
+        self.card_drag.on_click(lambda _: self._on_card_drag())
+        # home
+        self.home_btn.on_click(lambda _: self._guard(lambda: self._set_home(self.q, "editor pose"), None))
+        self.home_reset_btn.on_click(lambda _: self._guard(
+            lambda: self._set_home(config.HOME, "standing pose (default)"), None))
         self.save_btn.on_click(lambda _: self._guard(
             lambda: self._say(f"saved {self.studio.save(self.file_name.value)}"), None))
         self.load_btn.on_click(lambda _: self._guard(self._on_load, None))
@@ -686,9 +721,82 @@ class EditorApp:
             h.on_update(lambda _: self._invalidate_dry())
         self.live_view.on_update(lambda _: self._on_live_view())
 
+    # ── step card ──
+    def _selected(self) -> Optional[int]:
+        v = self.step_sel.value
+        if not v or v == "(none)":
+            return None
+        try:
+            i = int(v.split(".", 1)[0]) - 1
+        except ValueError:
+            return None
+        return i if 0 <= i < len(self.studio.intents) else None
+
+    def _card(self, fn, ok_msg: str, follow: Optional[int] = 0):
+        """Apply fn(selected index); `follow` moves the selection with the step (None clears it)."""
+        i = self._selected()
+        if i is None:
+            self._say("select a step first (dropdown or click its point in 3D)")
+            return
+        self._guard(lambda: fn(i), ok_msg)
+        if follow is None or not self.studio.intents:
+            self._select(None)
+        else:
+            self._select(min(max(i + follow, 0), len(self.studio.intents) - 1))
+
+    def _select(self, index: Optional[int]):
+        self._syncing_card = True
+        try:
+            opts = self._step_options()
+            self.step_sel.options = opts
+            self.step_sel.value = opts[index + 1] if index is not None and index + 1 < len(opts) else "(none)"
+        finally:
+            self._syncing_card = False
+        self._on_step_selected()
+
+    def _step_options(self):
+        return ["(none)"] + [f"{i}. {it.name}" for i, it in enumerate(self.studio.intents, start=1)]
+
+    def _on_step_selected(self):
+        i = self._selected()
+        if i is None:
+            return
+        it = self.studio.intents[i]
+        self._syncing_card = True
+        try:
+            self.card_dur.value = float(it.duration)
+            for s, dd in self.card_hand.items():
+                dd.value = "open" if it.hand_end[s] >= 0.5 else "closed"
+        finally:
+            self._syncing_card = False
+
+    def _on_card_hand(self, side: str):
+        if getattr(self, "_syncing_card", False):
+            return
+        i = self._selected()
+        if i is None:
+            return
+        value = 1.0 if self.card_hand[side].value == "open" else 0.0
+        self._guard(lambda: self.studio.set_hand_end(i, side, value), f"{side} hand at end of step {i + 1}: "
+                                                                        f"{self.card_hand[side].value}")
+
+    def _on_card_drag(self):
+        i = self._selected()
+        if i is None:
+            self._say("select a step first")
+            return
+        moved = self.studio.moved_sides(self.studio.intents[i]) or [self.side]
+        self._on_point_click(i, moved[0])
+
+    def _set_home(self, q, label: str):
+        self.studio.set_home(q)
+        self.home_md.content = f"Home: **{label}**"
+        self._say(f"home = {label}")
+
     # ── helpers ──
     def _say(self, msg: str):
-        self.status.value = msg
+        self.status_text = msg
+        self.status.content = f"**Status:** {msg}"
 
     def _guard(self, fn, ok_msg: Optional[str] = "ok"):
         if self._playing:
@@ -778,6 +886,15 @@ class EditorApp:
             if len(path) >= 2:
                 self._seq_nodes.append(self.server.scene.add_spline_catmull_rom(
                     f"/seq/{s}/path", path, thickness=0.004, color=self.PATH_COLOR[s]))
+        if hasattr(self, "step_sel"):
+            keep = self._selected()
+            self._syncing_card = True
+            try:
+                opts = self._step_options()
+                self.step_sel.options = opts
+                self.step_sel.value = opts[keep + 1] if keep is not None and keep + 1 < len(opts) else "(none)"
+            finally:
+                self._syncing_card = False
         self.step_list.content = "\n".join(lines) if lines else "_no steps_"
         if lines:
             self.step_list.content += (f"\n\nTotal {self.studio.total_time():.1f} s · hand positions = palm "
@@ -863,6 +980,7 @@ class EditorApp:
                 "/edit_point", scale=0.1, position=pose.translation, wxyz=gc.wxyz_of(pose))
             self._edit_gizmo.on_drag_end(lambda _: self._on_point_dragged())
             it = self.studio.intents[index]
+            self._select(index)
             self._say(f"editing step {index + 1} ({it.name}, {side}): drag the point, release to re-plan")
 
     def _on_point_dragged(self):
@@ -931,6 +1049,7 @@ class EditorApp:
 
     def _on_load(self):
         self.studio.load(self.file_name.value)
+        self.home_md.content = f"Home: **from {self.file_name.value}**"
         self.q, self.hands = self.studio.end_pose()
         self._refresh(move_gizmo=True)
         self._say(f"loaded {self.file_name.value} ({len(self.studio.intents)} steps)")
@@ -1140,7 +1259,8 @@ class EditorApp:
                 return
             with self.lock:
                 try:
-                    self.studio.set_home({s: np.array(pose[s]) for s in config.SIDES})
+                    self._set_home({s: np.array(pose[s]) for s in config.SIDES},
+                                   "robot pose (" + time.strftime("%H:%M") + ")")
                     self.q = _copy_q(self.studio.home)
                     self._refresh(move_gizmo=True)
                     self._refresh_list()

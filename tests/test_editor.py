@@ -161,3 +161,19 @@ def test_plan_pick_below_the_pelvis_with_tilt_or_roll(studio):
     grasp_end = np.array(studio.intents[2].built["traj"]["right"][-1])
     assert np.linalg.norm(studio.arms["right"].fk(grasp_end).translation - [0.25, -0.20, -0.05]) < 1e-3
     assert sq.safety_problems(studio.to_sequence(), studio.cc) == []
+
+
+def test_delete_any_step_keeps_continuity(studio):
+    build_example(studio)                                   # 0 raise, 1 pre-grasp, 2 approach, 3 grasp, 4 lift
+    studio.delete(0)                                        # pick now starts from home
+    assert [it.name for it in studio.intents] == ["pre-grasp", "approach", "grasp", "lift"]
+    sq.validate_sequence(studio.to_sequence())
+    with pytest.raises(editor.StepError):
+        studio.delete(9)
+
+
+def test_set_hand_end_carries_to_next_step(studio):
+    build_example(studio)
+    studio.set_hand_end(0, "left", 0.0)                     # close the left hand after 'raise'
+    assert studio.intents[0].hand_end["left"] == 0.0
+    assert studio.intents[1].built["hand_start"]["left"] == 0.0

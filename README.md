@@ -18,7 +18,10 @@ Pinocchio 3.7 and coal come with the stack; the editor adds `viser==1.1.1` and `
 Run the tests: `python -m pytest` (no robot needed).
 
 ## Daily use
-1. **Edit:** `python editor.py`, open http://192.168.100.99:8080.
+1. **Edit:** `python editor.py`, open http://192.168.100.99:8080. The panel: **Status** and **STOP robot** on top;
+   tabs **Build** (ball → Plan pick, move the hand, add step, Advanced: joint sliders, manual pick, editor pose as
+   home), **Sequence** (list, preview, selected-step card: duration, hands at end, ↑ ↓, drag point, delete;
+   Home; File) and **Robot** (speed, dry run, play, live view; Settings; Info). Details below.
    - *Pose:* pick the arm, drag the gizmo (the hand follows by IK), type an xyz and press *Move hand to
      xyz*, or use the joint sliders. A red hand capsule and the status line show collisions.
    - *Hands:* 1 = open, 0 = closed; stored on the next step.
