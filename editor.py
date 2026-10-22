@@ -509,7 +509,21 @@ class EditorApp:
         self._playing = False
 
         self.server = viser.ViserServer(host=host, port=port, label="G1 Motion Studio")
-        self.server.scene.add_grid("/grid", width=2.0, height=2.0, position=(0.0, 0.0, -0.75))
+        # floor at the real standing height; origin = pelvis, with axes and a height dimension
+        self.server.scene.add_grid("/grid", width=2.0, height=2.0, position=(0.0, 0.0, -config.PELVIS_HEIGHT))
+        self.server.scene.add_frame("/origin", axes_length=0.1, axes_radius=0.004, origin_radius=0.012)
+        self.server.scene.add_label("/origin/label", "origin (0,0,0) = pelvis", position=(0.0, 0.06, 0.03),
+                                    font_screen_scale=0.8)
+        dim_y, h = 0.32, config.PELVIS_HEIGHT
+        self.server.scene.add_line_segments(
+            "/dim/pelvis_height",
+            np.array([[[0.0, dim_y, -h], [0.0, dim_y, 0.0]],          # vertical: floor -> origin height
+                      [[0.0, 0.0, 0.0], [0.0, dim_y, 0.0]],           # from the origin out to the line
+                      [[0.0, dim_y - 0.03, -h], [0.0, dim_y + 0.03, -h]],
+                      [[0.0, dim_y - 0.03, 0.0], [0.0, dim_y + 0.03, 0.0]]]),
+            (230, 160, 0), thickness=0.004)
+        self.server.scene.add_label("/dim/pelvis_height_label", f"{h:.2f} m above floor",
+                                    position=(0.0, dim_y + 0.02, -h / 2), font_screen_scale=0.8)
         import yourdfpy
         urdf = yourdfpy.URDF.load(config.URDF_PATH, mesh_dir=config.MESH_DIR,
                                   build_collision_scene_graph=False, load_collision_meshes=False)
@@ -564,6 +578,17 @@ class EditorApp:
     # ── GUI layout ──
     def _build_gui(self):
         g = self.server.gui
+        with g.add_folder("Robot info"):
+            g.add_markdown(
+                "Origin **(0, 0, 0) = pelvis**; positions in metres: **x** forward, **y** left, **z** up.\n\n"
+                "| | |\n|---|---|\n"
+                f"| Height (sole to head) | {config.ROBOT_HEIGHT:.2f} m |\n"
+                f"| Origin above floor (standing) | {config.PELVIS_HEIGHT:.2f} m |\n"
+                f"| Shoulders above origin | {config.SHOULDER_HEIGHT:.2f} m |\n"
+                f"| Shoulder joints apart | {config.SHOULDER_WIDTH:.2f} m |\n"
+                f"| Arm reach (shoulder to palm) | {config.ARM_REACH:.2f} m |\n\n"
+                "Floor height in the pelvis frame: z = "
+                f"{-config.PELVIS_HEIGHT:+.2f}. A table 0.75 m high is at z = {0.75 - config.PELVIS_HEIGHT:+.2f}.")
         with g.add_folder("Pose"):
             self.arm_dd = g.add_dropdown("Arm", list(config.SIDES), initial_value=self.side)
             self.xyz = g.add_vector3("Hand xyz (m)", (0.3, -0.2, 0.1), step=0.01)

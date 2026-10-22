@@ -20,6 +20,14 @@ WAIST_MOTOR_INDEX = [12, 13, 14]                           # waist yaw, roll, pi
 WAIST_KP = [240.0, 240.0, 240.0]
 WAIST_KD = [3.0, 3.0, 3.0]
 
+# G1's dimensions (pelvis frame = origin (0,0,0); x forward, y left, z up).
+PELVIS_HEIGHT = 0.76        # m, origin above the floor while standing: measured 2026-10-22 from G1's
+                            # leg angles (knees ~35 deg); 0.79 with straight legs (URDF). VERIFY with a tape
+ROBOT_HEIGHT = 1.32         # m, sole to top of head (URDF; G1 spec 1.32 m)
+SHOULDER_HEIGHT = 0.29      # m, shoulder joints above the origin
+SHOULDER_WIDTH = 0.20       # m, between the two shoulder joints (y = +-0.10)
+ARM_REACH = 0.53            # m, shoulder joint to palm centre, arm stretched
+
 TCP_OFFSET = [0.12, 0.0, 0.0]          # m, wrist_yaw_link -> Inspire palm center. VERIFY
 HAND_CAPSULE_RADIUS = 0.045            # m, collision capsule for the Inspire hand. VERIFY
 HAND_CAPSULE_LENGTH = 0.14             # m, along the hand (+x of wrist_yaw_link). VERIFY
