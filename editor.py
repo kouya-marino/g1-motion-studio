@@ -674,6 +674,8 @@ class EditorApp:
                 self.arm_dd = g.add_dropdown("Arm", list(config.SIDES), initial_value=self.side)
                 self.xyz = g.add_vector3("Hand xyz (m)", (0.3, -0.2, 0.1), step=0.01)
                 self.move_btn = g.add_button("Move hand to xyz")
+                self.take_pose_btn = g.add_button("Take robot's arm pose",
+                                                  hint="Read G1's real arms (read-only); then Add step")
                 self.hand_sliders = {s: g.add_slider(f"{s} hand (1 open, 0 closed)", 0.0, 1.0, 0.05, 1.0)
                                      for s in config.SIDES}
             with g.add_folder("Add step"):
@@ -773,6 +775,7 @@ class EditorApp:
             lambda: self._say(f"saved {self.studio.save(self.file_name.value)}"), None))
         self.load_btn.on_click(lambda _: self._guard(self._on_load, None))
         self.pose_btn.on_click(lambda _: self._on_robot_pose())
+        self.take_pose_btn.on_click(lambda _: self._on_take_robot_pose())
         self.dry_btn.on_click(lambda _: self._on_dry_run())
         self.run_btn.on_click(lambda ev: self._on_play_robot(ev.client))
         self.stop_btn.on_click(lambda _: self._on_stop())
@@ -1384,6 +1387,30 @@ class EditorApp:
                     self._say("home = robot's current arm pose")
                 except StepError as e:
                     self._say(f"robot pose read, but: {e}")
+        try:
+            self.runner.read_pose(self.iface.value.strip() or "eth0", done)
+            self._say("reading the robot's arm pose ...")
+        except StepError as e:
+            self._say(str(e))
+
+    def _on_take_robot_pose(self):
+        """Teach by showing: the editor's arms go to G1's measured pose, ready for Add step."""
+        def done(pose, out):
+            if self.live_view.value:
+                self._on_live_view()
+            if not pose:
+                self._say("could not read the robot pose: " + (out[-1] if out else "no output"))
+                return
+            with self.lock:
+                self._end_point_edit()
+                self.q = {s: np.array(pose[s], dtype=float) for s in config.SIDES}
+                self._refresh(move_gizmo=True)
+                hit = self.studio.cc.check(self.q)
+                if hit:
+                    self._say(f"robot pose taken, but it is within {config.COLLISION_MARGIN * 100:.0f} cm of the "
+                              f"body ({hit}): a step to it will be refused")
+                else:
+                    self._say("robot pose taken: press Add step (Arms that move: both, or one arm)")
         try:
             self.runner.read_pose(self.iface.value.strip() or "eth0", done)
             self._say("reading the robot's arm pose ...")
