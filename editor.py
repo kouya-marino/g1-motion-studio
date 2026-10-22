@@ -134,6 +134,15 @@ class Studio:
         q_prev, _ = self.end_pose()
         self._commit(self.intents + [Intent(name, "line", duration, q_prev, dict(hands_end), arm, target)])
 
+    @staticmethod
+    def _approach_offset(arm: str, approach: str, dist: float) -> np.ndarray:
+        """Pre-grasp position relative to the object: the hand comes in along the approach."""
+        if approach == "front":
+            return np.array([-dist, 0.0, 0.0])
+        if approach == "above":
+            return np.array([0.0, 0.0, dist])
+        return np.array([0.0, -dist if arm == "right" else dist, 0.0])
+
     def add_pick(self, arm: str, obj_xyz, rotation: np.ndarray, approach: str = "front",
                  approach_dist: float = 0.10, lift: float = 0.08) -> None:
         """Pre-grasp (joint 1.5 s, hand opens), approach (line 2.0 s), grasp (1.0 s, hand closes),
@@ -141,12 +150,7 @@ class Studio:
         if approach not in APPROACH_DIRS:
             raise StepError(f"approach must be one of {APPROACH_DIRS}")
         obj = np.asarray(obj_xyz, dtype=float)
-        if approach == "front":
-            offset = np.array([-approach_dist, 0.0, 0.0])
-        elif approach == "above":
-            offset = np.array([0.0, 0.0, approach_dist])
-        else:
-            offset = np.array([0.0, -approach_dist if arm == "right" else approach_dist, 0.0])
+        offset = self._approach_offset(arm, approach, approach_dist)
         q_prev, hands_prev = self.end_pose()
         pre = pin.SE3(rotation, obj + offset)
         q_pre_arm, ok = self.solve_anywhere(arm, pre, q_prev[arm])
@@ -178,27 +182,60 @@ class Studio:
             return pin.utils.rotate("y", np.pi / 2) @ r_fwd
         return pin.utils.rotate("z", np.pi / 2 if side == "right" else -np.pi / 2) @ r_fwd
 
+    ROLLS_DEG = (0, 30, -30, 60, -60, 90, -90)      # hand roll about its own pointing axis
+    FRONT_TILTS_DEG = (0, 20, 40)                    # front approach: hand tilted down
+
+    def orientation_variants(self, side: str, approach: str):
+        """Hand orientations for an approach, most natural first: the base orientation, then rolled
+        about the pointing axis and (front) tilted down. The pointing direction is what matters for a
+        grasp; a 7-DoF arm often reaches a spot only with some roll or tilt."""
+        base = self.hand_rotation(side, approach)
+        tilts = self.FRONT_TILTS_DEG if approach == "front" else (0,)
+        out = []
+        for tilt in tilts:
+            tilted = pin.utils.rotate("y", np.radians(tilt)) @ base       # world y: tip goes down
+            for roll in self.ROLLS_DEG:
+                out.append((tilt, roll, tilted @ pin.utils.rotate("x", np.radians(roll))))
+        return out
+
+    def _quick_reach(self, side: str, rotation: np.ndarray, obj: np.ndarray, offset: np.ndarray) -> bool:
+        """Cheap pre-check: pre-grasp and grasp poses solvable from the last pose or the rest pose."""
+        arm = self.arms[side]
+        q_prev, _ = self.end_pose()
+        for start in (q_prev[side], arm.q_rest):
+            q_pre, ok = arm.solve(pin.SE3(rotation, obj + offset), start)
+            if ok and arm.solve(pin.SE3(rotation, obj), q_pre)[1]:
+                return True
+        return False
+
     def plan_pick(self, obj_xyz, approach_dist: float = 0.10, lift: float = 0.08,
                   replace: bool = False) -> Tuple[str, str]:
         """Pick the object at obj_xyz automatically: the arm on the object's side first, then the
-        other; approaches front, above, side. The first candidate that is reachable, collision-free and
-        within the speed limit wins. Returns (arm, approach); nothing changes if none works."""
+        other; approaches front, above, side; for each, hand orientations from orientation_variants().
+        The first candidate that is reachable, collision-free and within the speed limit wins.
+        Returns (arm, description); nothing changes if none works."""
         obj = np.asarray(obj_xyz, dtype=float)
         sides = ["right", "left"] if obj[1] <= 0 else ["left", "right"]
         saved_intents = list(self.intents)
         if replace:
             self.intents = []
-        tried = []
+        reasons = {}
         for side in sides:
             for approach in APPROACH_DIRS:
-                try:
-                    self.add_pick(side, obj, self.hand_rotation(side, approach), approach, approach_dist, lift)
-                    return side, approach
-                except StepError as e:
-                    tried.append(f"{side}/{approach}: {e}")
+                offset = self._approach_offset(side, approach, approach_dist)
+                for tilt, roll, rot in self.orientation_variants(side, approach):
+                    if not self._quick_reach(side, rot, obj, offset):
+                        reasons.setdefault("out of reach", f"{side}/{approach}")
+                        continue
+                    try:
+                        self.add_pick(side, obj, rot, approach, approach_dist, lift)
+                        extra = "".join([f", tilted {tilt} deg" if tilt else "", f", rolled {roll} deg" if roll else ""])
+                        return side, f"{approach}{extra}"
+                    except StepError as e:
+                        reasons.setdefault(str(e).split(":")[0], str(e))
         self.intents = saved_intents
-        raise StepError("no arm/approach can pick there: " + "; ".join(tried[:3])
-                        + (" ..." if len(tried) > 3 else ""))
+        why = "; ".join(list(reasons.values())[:3])
+        raise StepError(f"no arm/approach can pick at ({obj[0]:.2f}, {obj[1]:.2f}, {obj[2]:.2f}): {why}")
 
     def point_pose(self, index: int, side: str) -> pin.SE3:
         """Hand (TCP) pose at the end of step `index` for one arm."""

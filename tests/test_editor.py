@@ -152,3 +152,12 @@ def test_move_point_out_of_reach_changes_nothing(studio):
         studio.move_point(2, "right", far)
     after = [np.array(it.built["traj"]["right"]) for it in studio.intents]
     assert all(np.array_equal(a, b) for a, b in zip(before, after))
+
+
+def test_plan_pick_below_the_pelvis_with_tilt_or_roll(studio):
+    """Needed a tilted/rolled hand: refused by the fixed-orientation planner, works with variants."""
+    side, how = studio.plan_pick([0.25, -0.20, -0.05], replace=True)
+    assert side == "right"
+    grasp_end = np.array(studio.intents[2].built["traj"]["right"][-1])
+    assert np.linalg.norm(studio.arms["right"].fk(grasp_end).translation - [0.25, -0.20, -0.05]) < 1e-3
+    assert sq.safety_problems(studio.to_sequence(), studio.cc) == []
