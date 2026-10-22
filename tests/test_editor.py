@@ -186,3 +186,10 @@ def test_clear_keeps_home(studio):
     assert studio.intents == [] and all(np.array_equal(home[s], studio.home[s]) for s in config.SIDES)
     with pytest.raises(editor.StepError, match="nothing to save"):
         studio.to_sequence()
+
+
+def test_pick_without_lift(studio):
+    studio.plan_pick([0.35, -0.20, 0.05], lift=0.0, replace=True)
+    assert [it.name for it in studio.intents] == ["pre-grasp", "approach", "grasp"]
+    assert studio.intents[-1].hand_end["right"] == 0.0
+    assert sq.safety_problems(studio.to_sequence(), studio.cc) == []

@@ -148,7 +148,7 @@ class Studio:
     def add_pick(self, arm: str, obj_xyz, rotation: np.ndarray, approach: str = "front",
                  approach_dist: float = 0.10, lift: float = 0.08) -> None:
         """Pre-grasp (joint 1.5 s, hand opens), approach (line 2.0 s), grasp (1.0 s, hand closes),
-        lift (line 1.0 s). Hand orientation = `rotation`. All or nothing."""
+        lift (line 1.0 s; left out when lift <= 0). Hand orientation = `rotation`. All or nothing."""
         if approach not in APPROACH_DIRS:
             raise StepError(f"approach must be one of {APPROACH_DIRS}")
         obj = np.asarray(obj_xyz, dtype=float)
@@ -169,13 +169,16 @@ class Studio:
                 Intent("pre-grasp", "joint", 1.5 * scale, q_pre, opened),
                 Intent("approach", "line", 2.0 * scale, q_pre, opened, arm, pin.SE3(rotation, obj)),
                 Intent("grasp", "joint", 1.0, None, closed),            # end filled after approach
-                Intent("lift", "line", 1.0 * scale, None, closed, arm, pin.SE3(rotation, obj + [0.0, 0.0, lift])),
             ]
+            if lift > 0:
+                new.append(Intent("lift", "line", 1.0 * scale, None, closed, arm,
+                                  pin.SE3(rotation, obj + [0.0, 0.0, lift])))
             try:
                 # grasp holds the approach's end pose: build in two passes
                 built = self.rebuild(self.intents + new[:2])
                 new[2].end = {s: np.array(built[-1].built["traj"][s][-1]) for s in config.SIDES}
-                new[3].end = _copy_q(new[2].end)
+                if len(new) > 3:
+                    new[3].end = _copy_q(new[2].end)
                 self._commit(self.intents + new)
                 return
             except StepError as e:
@@ -619,6 +622,7 @@ class EditorApp:
             self.pick_xyz = g.add_vector3("Ball xyz (m)", (0.35, -0.20, 0.05), step=0.01)
             self.pick_dist = g.add_number("Approach distance (m)", 0.10, min=0.02, max=0.3, step=0.01)
             self.pick_lift = g.add_number("Lift height (m)", 0.08, min=0.0, max=0.3, step=0.01)
+            self.do_lift = g.add_checkbox("Lift after grasp", True, hint="Off: the pick ends holding at the grasp")
             self.replace_seq = g.add_checkbox("Replace sequence", True, hint="Off: add the pick after the current steps")
             self.plan_btn = g.add_button("Plan pick at ball", color="green")
             with g.add_folder("Move the hand"):
@@ -726,6 +730,10 @@ class EditorApp:
         for h in (self.speed, self.use_hands, self.ret, self.iface):
             h.on_update(lambda _: self._invalidate_dry())
         self.live_view.on_update(lambda _: self._on_live_view())
+
+    def _lift(self) -> float:
+        """Lift height for a pick; 0 = no lift step."""
+        return float(self.pick_lift.value) if self.do_lift.value else 0.0
 
     # ── reset row ──
     def _on_reset(self, which: str, client):
@@ -1076,7 +1084,7 @@ class EditorApp:
     def _on_plan(self):
         obj = np.asarray(self.ball.position, dtype=float)
         self._say("planning ...")
-        side, approach = self.studio.plan_pick(obj, float(self.pick_dist.value), float(self.pick_lift.value),
+        side, approach = self.studio.plan_pick(obj, float(self.pick_dist.value), self._lift(),
                                                replace=bool(self.replace_seq.value))
         self.side = side
         self.arm_dd.value = side
@@ -1091,10 +1099,10 @@ class EditorApp:
         self.ball.position = obj
         self._set_ball_label(obj)
         self.studio.add_pick(self.side, obj, rot, self.pick_dir.value,
-                             float(self.pick_dist.value), float(self.pick_lift.value))
+                             float(self.pick_dist.value), self._lift())
         self.q, self.hands = self.studio.end_pose()
         self._refresh(move_gizmo=True)
-        self._say("pick added (4 steps)")
+        self._say("pick added (4 steps with lift)" if self._lift() > 0 else "pick added (3 steps, no lift)")
 
     def _on_load(self):
         self.studio.load(self.file_name.value)
