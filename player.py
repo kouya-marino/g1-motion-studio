@@ -1,0 +1,313 @@
+"""Replay a saved sequence on the G1 through rt/arm_sdk (arms only; the legs stay under the robot's
+own balance controller).
+
+    python player.py sequences/example_pick.json --iface eth0 --dry-run
+    python player.py sequences/example_pick.json --iface eth0 --speed 0.25
+
+Run it inside tmux, with the Unitree remote in hand and 1 m clear around the arms. Stop the arm server
+(g1-armserver) first: there must be only one writer on rt/arm_sdk.
+
+Order: validate (speed + self-collision) -> read the measured pose -> summary (--dry-run stops) ->
+Enter -> weight 0->1 over WEIGHT_RAMP_S holding the measured pose -> min-jerk to the first sample ->
+play -> hold 1 s -> back to the measured pose (unless --no-return) -> ALWAYS weight ->0 over
+RELEASE_RAMP_S holding the last command (finally, Ctrl+C, SIGTERM, abort).
+"""
+import argparse
+import signal
+import subprocess
+import sys
+import time
+from typing import Callable, Dict, Optional
+
+import numpy as np
+
+import collision
+import config
+import g1_core as gc
+import sequence as sq
+
+
+class Abort(RuntimeError):
+    """Stop playback now; the arms are released smoothly by the caller's finally block."""
+
+
+# ── robot I/O ────────────────────────────────────────────────────────────────────────────────────
+
+class RobotIO:
+    """DDS: rt/lowstate in, LowCmd out (rt/arm_sdk with the weight slot; rt/lowcmd in --sim)."""
+
+    def __init__(self, iface: str, sim: bool = False):
+        from unitree_sdk2py.core.channel import ChannelFactoryInitialize, ChannelSubscriber
+        from unitree_sdk2py.idl.unitree_hg.msg.dds_ import LowState_
+        self.sim = sim
+        ChannelFactoryInitialize(1 if sim else 0, "lo" if sim else iface)
+        self._state = None
+        self._stamp = None
+        self._sub = ChannelSubscriber("rt/lowstate", LowState_)
+        self._sub.Init(self._on_state, 10)
+        self._pub = None
+
+    def _on_state(self, msg):
+        self._state = msg
+        self._stamp = time.perf_counter()
+
+    def latest(self):
+        """(receive time, {side: (7,)}) or None before the first message."""
+        if self._state is None:
+            return None
+        q = {s: np.array([self._state.motor_state[i].q for i in config.MOTOR_INDEX[s]]) for s in config.SIDES}
+        return self._stamp, q
+
+    def write(self, q: Dict[str, np.ndarray], weight: float) -> None:
+        if self._pub is None:          # created only when we really command (never in --dry-run)
+            from unitree_sdk2py.core.channel import ChannelPublisher
+            from unitree_sdk2py.idl.default import unitree_hg_msg_dds__LowCmd_
+            from unitree_sdk2py.idl.unitree_hg.msg.dds_ import LowCmd_
+            from unitree_sdk2py.utils.crc import CRC
+            self._pub = ChannelPublisher("rt/lowcmd" if self.sim else "rt/arm_sdk", LowCmd_)
+            self._pub.Init()
+            self._cmd = unitree_hg_msg_dds__LowCmd_()
+            self._crc = CRC()
+        for s in config.SIDES:
+            for k, i in enumerate(config.MOTOR_INDEX[s]):
+                m = self._cmd.motor_cmd[i]
+                wrist = k >= 4
+                m.mode, m.q, m.dq, m.tau = 1, float(q[s][k]), 0.0, 0.0
+                m.kp = config.KP_WRIST if wrist else config.KP_ARM
+                m.kd = config.KD_WRIST if wrist else config.KD_ARM
+        if not self.sim:
+            self._cmd.motor_cmd[config.WEIGHT_SLOT].q = float(weight)
+        self._cmd.crc = self._crc.Crc(self._cmd)
+        self._pub.Write(self._cmd)
+
+
+def arm_server_active() -> bool:
+    return subprocess.run(["systemctl", "is-active", "--quiet", config.ARM_SERVER_UNIT]).returncode == 0
+
+
+# ── player ───────────────────────────────────────────────────────────────────────────────────────
+
+class Player:
+    def __init__(self, io, hands=None, now: Callable[[], float] = time.perf_counter,
+                 sleep: Callable[[float], None] = time.sleep, speed: float = 1.0, log=print):
+        self.io, self.hands, self.now, self.sleep, self.log = io, hands, now, sleep, log
+        self.speed = speed
+        self.weight = 0.0
+        self.last_cmd: Optional[Dict[str, np.ndarray]] = None
+        self.worst_overrun = 0.0
+        self.overruns_5ms = 0
+        self._err_since: Optional[float] = None
+        self.dt = 1.0 / config.CONTROL_HZ
+
+    # one control tick at an absolute deadline
+    def _tick(self, deadline: float, q: Dict[str, np.ndarray], weight: float, hand=None, check=True):
+        late = self.now() - deadline
+        if late > 0:
+            self.worst_overrun = max(self.worst_overrun, late)
+            if late > 0.005:
+                self.overruns_5ms += 1
+        else:
+            self.sleep(-late)
+        st = self.io.latest()
+        if st is None or self.now() - st[0] > config.LOWSTATE_TIMEOUT:
+            raise Abort(f"rt/lowstate stopped for more than {config.LOWSTATE_TIMEOUT} s")
+        if check and weight >= 1.0 and self.last_cmd is not None:
+            err = max(np.max(np.abs(st[1][s] - self.last_cmd[s])) for s in config.SIDES)
+            if err > config.MAX_TRACKING_ERR:
+                self._err_since = self._err_since if self._err_since is not None else self.now()
+                if self.now() - self._err_since > config.TRACKING_ERR_TIME:
+                    raise Abort(f"an arm lags its command by {err:.2f} rad (contact?)")
+            else:
+                self._err_since = None
+        self.io.write(q, weight)
+        self.weight, self.last_cmd = weight, {s: np.array(q[s]) for s in config.SIDES}
+        if hand is not None and self.hands is not None:
+            self.hands.set(hand["left"], hand["right"])
+
+    def _segment(self, duration: float, q_at: Callable[[float], Dict], w_at: Callable[[float], float],
+                 hand_at=None, check=True):
+        n = max(1, int(round(duration / self.dt)))
+        t0 = self.now()
+        for k in range(1, n + 1):
+            f = k / n
+            self._tick(t0 + k * self.dt, q_at(f), w_at(f), hand_at(f) if hand_at else None, check)
+
+    def ramp_in(self, q_meas):
+        hold = {s: np.array(q_meas[s]) for s in config.SIDES}
+        self._segment(config.WEIGHT_RAMP_S, lambda f: hold, lambda f: f, check=False)
+
+    def move(self, q_from, q_to, duration):
+        a = {s: np.array(q_from[s]) for s in config.SIDES}
+        b = {s: np.array(q_to[s]) for s in config.SIDES}
+        self._segment(duration, lambda f: {s: a[s] + gc.min_jerk_value(f) * (b[s] - a[s]) for s in config.SIDES},
+                      lambda f: 1.0)
+
+    def play_step(self, step: dict):
+        arrs = sq.step_arrays(step)
+        n = len(arrs["left"])
+        dur = step["duration"] / self.speed
+
+        def q_at(f):
+            x = f * (n - 1)
+            i = min(int(x), n - 2)
+            r = x - i
+            return {s: arrs[s][i] + r * (arrs[s][i + 1] - arrs[s][i]) for s in config.SIDES}
+
+        def hand_at(f):
+            return {s: step["hand_start"][s] + f * (step["hand_end"][s] - step["hand_start"][s]) for s in config.SIDES}
+
+        self._segment(dur, q_at, lambda f: 1.0, hand_at)
+
+    def hold(self, duration):
+        q = self.last_cmd
+        self._segment(duration, lambda f: q, lambda f: 1.0)
+
+    def release(self):
+        """Weight from its current value to 0 over RELEASE_RAMP_S, holding the last command. Never raises."""
+        if self.last_cmd is None:
+            return
+        w0, q = self.weight, self.last_cmd
+        n = max(1, int(round(config.RELEASE_RAMP_S / self.dt)))
+        t0 = self.now()
+        for k in range(1, n + 1):
+            deadline = t0 + k * self.dt
+            late = self.now() - deadline
+            if late < 0:
+                self.sleep(-late)
+            try:
+                self.io.write(q, w0 * (1.0 - k / n))
+            except Exception as e:                    # keep ramping; report once
+                self.log(f"release: write failed ({e})")
+            self.weight = w0 * (1.0 - k / n)
+
+    def run(self, seq: dict, q_meas, back: bool = True):
+        first = {s: np.array(seq["steps"][0]["traj"][s][0]) for s in config.SIDES}
+        self.ramp_in(q_meas)
+        self.move(q_meas, first, config.MOVE_TO_START_S)
+        for i, step in enumerate(seq["steps"], start=1):
+            self.log(f"step {i}/{len(seq['steps'])}: {step['name']}")
+            self.play_step(step)
+        self.hold(1.0)
+        if back:
+            self.move(self.last_cmd, q_meas, config.MOVE_TO_START_S)
+
+
+# ── checks before anything moves ────────────────────────────────────────────────────────────────
+
+def preflight(seq: dict, checker) -> None:
+    problems = sq.safety_problems(seq, checker)
+    if problems:
+        raise Abort("refusing to play:\n  " + "\n  ".join(problems))
+
+
+def start_offset_deg(seq: dict, q_meas) -> float:
+    first = {s: np.array(seq["steps"][0]["traj"][s][0]) for s in config.SIDES}
+    return float(np.degrees(max(np.max(np.abs(first[s] - q_meas[s])) for s in config.SIDES)))
+
+
+def wait_lowstate(io, timeout=config.LOWSTATE_FIRST_TIMEOUT, now=time.perf_counter, sleep=time.sleep):
+    t0 = now()
+    while now() - t0 < timeout:
+        st = io.latest()
+        if st is not None:
+            return st[1]
+        sleep(0.05)
+    return None
+
+
+def uses_hands(seq: dict) -> bool:
+    return any(st["hand_start"][s] < 1.0 or st["hand_end"][s] < 1.0
+               for st in seq["steps"] for s in config.SIDES)
+
+
+def main(argv=None) -> int:
+    ap = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
+    ap.add_argument("file")
+    ap.add_argument("--iface", default="eth0", help="interface holding 192.168.123.164 (see `ip addr`)")
+    ap.add_argument("--sim", action="store_true", help="unitree_mujoco: domain 1, lo, rt/lowcmd, no hands")
+    ap.add_argument("--no-hands", action="store_true")
+    ap.add_argument("--no-return", action="store_true")
+    ap.add_argument("--dry-run", action="store_true", help="checks and summary only; nothing is sent")
+    ap.add_argument("--speed", type=float, default=1.0, help=f"{config.SPEED_MIN} .. {config.SPEED_MAX}")
+    ap.add_argument("--force-start", action="store_true",
+                    help=f"allow a start offset above {config.MAX_START_OFFSET_DEG} deg")
+    args = ap.parse_args(argv)
+
+    if not config.SPEED_MIN <= args.speed <= config.SPEED_MAX:
+        print(f"--speed must be between {config.SPEED_MIN} and {config.SPEED_MAX}")
+        return 2
+    try:
+        seq = sq.validate_sequence(args.file)
+        preflight(seq, collision.CollisionChecker())
+    except (sq.SequenceError, Abort) as e:
+        print(e)
+        return 2
+    if not args.sim and arm_server_active():
+        print(f"{config.ARM_SERVER_UNIT} is running (it also writes rt/arm_sdk and owns the hand ports). "
+              "Stop it from Menu -> Modules first.")
+        return 2
+
+    io = RobotIO(args.iface, sim=args.sim)
+    q_meas = wait_lowstate(io)
+    total = sum(st["duration"] for st in seq["steps"]) / args.speed
+    print(f"{args.file}: {len(seq['steps'])} steps, {total:.1f} s at speed {args.speed}")
+    if q_meas is None:
+        print(f"no rt/lowstate within {config.LOWSTATE_FIRST_TIMEOUT:.0f} s on {args.iface}"
+              + (" (dry run: start offset not checked)" if args.dry_run else ""))
+        return 0 if args.dry_run else 2
+    offset = start_offset_deg(seq, q_meas)
+    first = seq["steps"][0]["traj"]
+    for s in config.SIDES:
+        print(f"  {s:5s} measured  " + " ".join(f"{np.degrees(v):7.1f}" for v in q_meas[s]) + "  deg")
+        print(f"  {s:5s} 1st sample" + " ".join(f"{np.degrees(v):7.1f}" for v in first[s][0]))
+    print("        (" + ", ".join(config.ARM_JOINT_SUFFIXES) + ")")
+    print(f"largest joint offset from the measured pose to the first sample: {offset:.1f} deg")
+    if offset > config.MAX_START_OFFSET_DEG and not args.force_start:
+        print(f"above {config.MAX_START_OFFSET_DEG} deg: move the arms closer or pass --force-start")
+        return 2
+    if args.dry_run:
+        print("dry run: nothing sent")
+        return 0
+
+    hands = None
+    if not args.sim and not args.no_hands and uses_hands(seq):
+        import hands as hands_mod
+        try:
+            hands = hands_mod.Hands()
+            hands.check()
+        except Exception as e:
+            print(f"hands not answering ({e}); fit/check them or pass --no-hands")
+            return 2
+
+    input("Ready. Unitree remote in hand, 1 m clear around the arms. Press Enter to start (Ctrl+C aborts).")
+
+    def on_term(signum, frame):
+        raise Abort("SIGTERM")
+    signal.signal(signal.SIGTERM, on_term)
+
+    player = Player(io, hands, speed=args.speed)
+    code = 0
+    try:
+        player.run(seq, q_meas, back=not args.no_return)
+        print("done")
+    except (Abort, KeyboardInterrupt) as e:
+        print(f"aborted: {e or 'Ctrl+C'}")
+        code = 1
+    finally:
+        signal.signal(signal.SIGINT, signal.SIG_IGN)       # a second Ctrl+C must not cut the release
+        signal.signal(signal.SIGTERM, signal.SIG_IGN)
+        print(f"releasing arms over {config.RELEASE_RAMP_S:.0f} s ...")
+        player.release()
+        if hands is not None:
+            hands.close()
+            if hands.errors:
+                print("hand errors:", *hands.errors[:5], sep="\n  ")
+        print(f"released. worst loop overrun {player.worst_overrun * 1000:.1f} ms, "
+              f"{player.overruns_5ms} overruns above 5 ms")
+        if player.overruns_5ms > 0.01 * config.CONTROL_HZ * total:
+            print("frequent overruns: set CONTROL_HZ = 100 in config.py")
+    return code
+
+
+if __name__ == "__main__":
+    sys.exit(main())

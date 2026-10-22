@@ -136,6 +136,12 @@ def min_jerk(n: int) -> np.ndarray:
     return 10 * t ** 3 - 15 * t ** 4 + 6 * t ** 5
 
 
+def min_jerk_value(t: float) -> float:
+    """s(t) for one t in [0, 1] (clipped)."""
+    t = min(max(float(t), 0.0), 1.0)
+    return 10 * t ** 3 - 15 * t ** 4 + 6 * t ** 5
+
+
 def joint_traj(q0, q1, n: int) -> np.ndarray:
     """Joint-space minimum-jerk interpolation; q0/q1 of any shape, result (n, *shape)."""
     q0 = np.asarray(q0, dtype=float)

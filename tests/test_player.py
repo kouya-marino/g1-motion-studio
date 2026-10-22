@@ -1,0 +1,148 @@
+"""player.py with a fake robot and a virtual clock: weight ramps, release on abort, speed limits,
+start offset, lowstate timeout, tracking error, arm-server interlock, dry run sends nothing."""
+import copy
+import os
+
+import numpy as np
+import pytest
+
+import collision
+import config
+import player
+import sequence as sq
+
+EXAMPLE = os.path.join(config.HERE, "sequences", "example_pick.json")
+
+
+class Clock:
+    def __init__(self):
+        self.t = 0.0
+
+    def now(self):
+        return self.t
+
+    def sleep(self, dt):
+        self.t += max(dt, 0.0)
+
+
+class FakeIO:
+    """Measured pose = last command, unless a test says otherwise."""
+
+    def __init__(self, clock, q0, stale_after=None, stuck_after=None):
+        self.clock, self.q = clock, {s: np.array(q0[s]) for s in config.SIDES}
+        self.writes = []                     # (time, q, weight)
+        self.stale_after, self.stuck_after = stale_after, stuck_after
+
+    def latest(self):
+        stamp = self.clock.t
+        if self.stale_after is not None and self.clock.t > self.stale_after:
+            stamp = self.stale_after         # no new rt/lowstate since then
+        return stamp, {s: self.q[s].copy() for s in config.SIDES}
+
+    def write(self, q, weight):
+        self.writes.append((self.clock.t, {s: np.array(q[s]) for s in config.SIDES}, weight))
+        if self.stuck_after is None or self.clock.t < self.stuck_after:
+            self.q = {s: np.array(q[s]) for s in config.SIDES}
+
+
+@pytest.fixture(scope="module")
+def seq():
+    return sq.validate_sequence(EXAMPLE)
+
+
+def _measured(seq, offset=0.05):
+    return {s: np.array(seq["steps"][0]["traj"][s][0]) + offset for s in config.SIDES}
+
+
+def _run(seq, io, clock, **kw):
+    p = player.Player(io, now=clock.now, sleep=clock.sleep, log=lambda *_: None, **kw)
+    err = None
+    try:
+        p.run(seq, _measured(seq))
+    except player.Abort as e:
+        err = e
+    finally:
+        p.release()
+    return p, err
+
+
+def test_full_run_ramps_and_releases(seq):
+    clock = Clock()
+    io = FakeIO(clock, _measured(seq))
+    p, err = _run(seq, io, clock)
+    assert err is None
+    w = np.array([x[2] for x in io.writes])
+    n_in = int(round(config.WEIGHT_RAMP_S * config.CONTROL_HZ))
+    assert np.all(np.diff(w[:n_in]) > 0) and abs(w[n_in - 1] - 1.0) < 1e-9    # 0 -> 1, rising
+    n_out = int(round(config.RELEASE_RAMP_S * config.CONTROL_HZ))
+    assert np.max(np.abs(np.diff(w))) <= 1.0 / min(n_in, n_out) + 1e-9        # never a jump
+    assert w[-1] == 0.0                                                       # released
+    assert np.all(np.diff(w[-n_out:]) < 0)
+
+
+def test_commands_never_jump(seq):
+    clock = Clock()
+    io = FakeIO(clock, _measured(seq))
+    _run(seq, io, clock)
+    qs = np.array([np.concatenate([x[1]["left"], x[1]["right"]]) for x in io.writes])
+    step_max = np.max(np.abs(np.diff(qs, axis=0)))
+    assert step_max <= config.MAX_JOINT_SPEED / config.CONTROL_HZ * 1.05
+
+
+def test_abort_on_tracking_error_still_releases(seq):
+    clock = Clock()
+    io = FakeIO(clock, _measured(seq), stuck_after=config.WEIGHT_RAMP_S + 4.0)   # arm blocked mid-play
+    p, err = _run(seq, io, clock)
+    assert err is not None and "lags" in str(err)
+    w = [x[2] for x in io.writes]
+    assert w[-1] == 0.0 and max(abs(a - b) for a, b in zip(w, w[1:])) < 0.01
+
+
+def test_abort_on_lost_lowstate(seq):
+    clock = Clock()
+    io = FakeIO(clock, _measured(seq), stale_after=config.WEIGHT_RAMP_S + 2.0)
+    _, err = _run(seq, io, clock)
+    assert err is not None and "lowstate" in str(err)
+    assert io.writes[-1][2] == 0.0
+
+
+def test_speed_scaling_lengthens_playback(seq):
+    c1, c2 = Clock(), Clock()
+    _run(seq, FakeIO(c1, _measured(seq)), c1, speed=1.0)
+    _run(seq, FakeIO(c2, _measured(seq)), c2, speed=0.5)
+    play = sum(st["duration"] for st in seq["steps"])
+    assert abs((c2.t - c1.t) - play) < 0.1
+
+
+def test_too_fast_sequence_is_refused(seq):
+    fast = copy.deepcopy(seq)
+    fast["steps"][0]["duration"] = 0.05
+    with pytest.raises(player.Abort, match="too fast"):
+        player.preflight(fast, collision.CollisionChecker())
+
+
+def test_start_offset(seq):
+    assert abs(player.start_offset_deg(seq, _measured(seq, offset=np.radians(10))) - 10.0) < 1e-6
+
+
+class Boom(Exception):
+    pass
+
+
+def test_cli_refuses_while_arm_server_runs(monkeypatch):
+    monkeypatch.setattr(player, "arm_server_active", lambda: True)
+    monkeypatch.setattr(player, "RobotIO", lambda *a, **k: (_ for _ in ()).throw(Boom()))
+    assert player.main([EXAMPLE, "--dry-run"]) == 2
+
+
+def test_cli_bad_speed():
+    assert player.main([EXAMPLE, "--speed", "2.0"]) == 2
+
+
+def test_dry_run_sends_nothing(monkeypatch, seq):
+    monkeypatch.setattr(player, "arm_server_active", lambda: False)
+    clock = Clock()
+    io = FakeIO(clock, _measured(seq, offset=0.0))
+    monkeypatch.setattr(player, "RobotIO", lambda *a, **k: io)
+    assert player.main([EXAMPLE, "--dry-run"]) == 0
+    assert io.writes == []

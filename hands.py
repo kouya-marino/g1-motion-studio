@@ -58,6 +58,13 @@ class Hands:
         self._thread = threading.Thread(target=self._run, name="hands", daemon=True)
         self._thread.start()
 
+    def check(self) -> None:
+        """Each hand must answer a register read (raises otherwise). Call before playback."""
+        for s, h in self.hands.items():
+            angles = h.get_finger_angles()
+            if angles is None or len(angles) != 6:
+                raise RuntimeError(f"{s} hand did not return its finger angles")
+
     def set(self, left: float, right: float) -> None:
         with self._lock:
             for s, v in (("left", left), ("right", right)):
