@@ -1,0 +1,78 @@
+"""Sequence format: round trip, broken files rejected with clear errors, safety checks."""
+import copy
+import json
+
+import numpy as np
+import pytest
+
+import config
+import g1_core as gc
+import sequence as sq
+
+REST = {s: np.array(config.Q_REST[s]) for s in config.SIDES}
+HOME = {s: np.zeros(7) for s in config.SIDES}
+OPEN = {s: 1.0 for s in config.SIDES}
+
+
+def _example():
+    n = gc.n_samples(1.0)
+    raise_ = sq.make_step("raise", "joint", 1.0,
+                          {s: gc.joint_traj(HOME[s], REST[s], n) for s in config.SIDES}, OPEN, OPEN)
+    hold = sq.make_step("hold", "joint", 0.5,
+                        {s: gc.joint_traj(REST[s], REST[s], gc.n_samples(0.5)) for s in config.SIDES},
+                        OPEN, {"left": 1.0, "right": 0.0})
+    return sq.new_sequence(HOME, [raise_, hold])
+
+
+def test_round_trip(tmp_path):
+    seq = _example()
+    path = str(tmp_path / "ex.json")
+    sq.save(seq, path)
+    back = sq.load(path)
+    assert back["steps"][1]["hand_end"]["right"] == 0.0
+    assert np.allclose(back["steps"][0]["traj"]["right"][-1], REST["right"], atol=1e-5)
+    assert len(back["steps"][0]["traj"]["left"]) == gc.n_samples(1.0)
+
+
+def _broken(mutate):
+    seq = copy.deepcopy(_example())
+    mutate(seq)
+    return seq
+
+
+@pytest.mark.parametrize("mutate, message", [
+    (lambda s: s.update(version=2), "unsupported version"),
+    (lambda s: s.update(steps=[]), "no steps"),
+    (lambda s: s["steps"][0].update(type="spline"), "type must be"),
+    (lambda s: s["steps"][0].update(duration=0), "duration must be"),
+    (lambda s: s["steps"][0]["traj"]["left"].pop(), "different sample counts"),
+    (lambda s: s["steps"][0]["traj"]["right"][3].pop(), "expected 7 joint values"),
+    (lambda s: s["steps"][1]["hand_end"].update(right=1.5), "between 0 (closed) and 1 (open)"),
+    (lambda s: s["steps"][1]["traj"]["right"][0].__setitem__(0, 0.9), "does not start where"),
+    (lambda s: s["steps"][0].update(type="line"), "needs arm"),
+])
+def test_broken_sequences_are_rejected(mutate, message):
+    with pytest.raises(sq.SequenceError, match=message.replace("(", r"\(").replace(")", r"\)")):
+        sq.validate_sequence(_broken(mutate))
+
+
+def test_bad_json_file(tmp_path):
+    p = tmp_path / "bad.json"
+    p.write_text("{not json")
+    with pytest.raises(sq.SequenceError, match="not valid JSON"):
+        sq.validate_sequence(str(p))
+
+
+def test_too_fast_step_is_reported():
+    seq = _example()
+    seq["steps"][0]["duration"] = 0.05        # 1.05 rad of elbow in 50 ms
+    problems = sq.safety_problems(seq)
+    assert any("too fast" in p for p in problems)
+
+
+def test_saved_values_are_rounded(tmp_path):
+    path = tmp_path / "r.json"
+    sq.save(_example(), str(path))
+    data = json.loads(path.read_text())
+    v = data["steps"][0]["traj"]["left"][7][1]
+    assert round(v, 5) == v

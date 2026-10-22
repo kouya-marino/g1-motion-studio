@@ -1,0 +1,173 @@
+"""Sequence files: dense joint trajectories, the only link between the editor and the player.
+
+One JSON file per sequence in sequences/. Radians, seconds, metres (pelvis frame). Each step's first
+sample equals the previous step's last (1e-4 rad); both arms have the same sample count per step.
+"""
+import datetime
+import json
+import math
+import os
+from typing import Dict, List, Optional
+
+import numpy as np
+
+import config
+
+VERSION = 1
+CONTINUITY_TOL = 1e-4
+DECIMALS = 5
+
+
+class SequenceError(ValueError):
+    """A sequence file is malformed; the message says where and why, in plain words."""
+
+
+def _r(x):
+    return [round(float(v), DECIMALS) for v in x]
+
+
+def make_step(name: str, kind: str, duration: float, traj: Dict[str, np.ndarray],
+              hand_start: Dict[str, float], hand_end: Dict[str, float],
+              arm: Optional[str] = None, target: Optional[dict] = None) -> dict:
+    step = {
+        "name": name,
+        "type": kind,
+        "duration": round(float(duration), 3),
+        "hand_start": {s: float(hand_start[s]) for s in config.SIDES},
+        "hand_end": {s: float(hand_end[s]) for s in config.SIDES},
+        "traj": {s: [_r(q) for q in np.asarray(traj[s])] for s in config.SIDES},
+    }
+    if kind == "line":
+        step["arm"] = arm
+        step["target"] = {"pos": _r(target["pos"]), "wxyz": _r(target["wxyz"])}
+    return step
+
+
+def new_sequence(home: Dict[str, List[float]], steps: List[dict]) -> dict:
+    return {
+        "version": VERSION,
+        "created": datetime.datetime.now().astimezone().isoformat(timespec="seconds"),
+        "rate": config.TRAJ_RATE,
+        "tcp_offset": list(config.TCP_OFFSET),
+        "home": {s: _r(home[s]) for s in config.SIDES},
+        "steps": steps,
+    }
+
+
+def save(seq: dict, path: str) -> None:
+    validate_sequence(seq)
+    tmp = path + ".tmp"
+    with open(tmp, "w") as f:
+        json.dump(seq, f, indent=1)
+    os.replace(tmp, path)
+
+
+def load(path: str) -> dict:
+    return validate_sequence(path)
+
+
+def _vec7(v, where: str) -> np.ndarray:
+    if not isinstance(v, (list, tuple)) or len(v) != 7:
+        raise SequenceError(f"{where}: expected 7 joint values, got {v!r:.60}")
+    a = np.asarray(v, dtype=float)
+    if not np.all(np.isfinite(a)):
+        raise SequenceError(f"{where}: contains a non-finite value")
+    return a
+
+
+def validate_sequence(src) -> dict:
+    """Validate a sequence (path or dict) and return it as a dict. Raises SequenceError."""
+    if isinstance(src, str):
+        try:
+            with open(src) as f:
+                seq = json.load(f)
+        except FileNotFoundError:
+            raise SequenceError(f"file not found: {src}")
+        except json.JSONDecodeError as e:
+            raise SequenceError(f"{os.path.basename(src)} is not valid JSON ({e})")
+    else:
+        seq = src
+    if not isinstance(seq, dict):
+        raise SequenceError("a sequence must be a JSON object")
+    if seq.get("version") != VERSION:
+        raise SequenceError(f"unsupported version {seq.get('version')!r} (expected {VERSION})")
+    rate = seq.get("rate")
+    if not isinstance(rate, (int, float)) or rate <= 0:
+        raise SequenceError(f"rate must be a positive number, got {rate!r}")
+    tcp = seq.get("tcp_offset")
+    if not isinstance(tcp, list) or len(tcp) != 3:
+        raise SequenceError("tcp_offset must be [x, y, z]")
+    home = seq.get("home")
+    if not isinstance(home, dict):
+        raise SequenceError("home must have left and right")
+    for s in config.SIDES:
+        _vec7(home.get(s), f"home.{s}")
+    steps = seq.get("steps")
+    if not isinstance(steps, list) or not steps:
+        raise SequenceError("the sequence has no steps")
+
+    prev_last = None
+    for i, st in enumerate(steps, start=1):
+        where = f"step {i} ({st.get('name', '?') if isinstance(st, dict) else '?'})"
+        if not isinstance(st, dict):
+            raise SequenceError(f"{where}: must be an object")
+        if not isinstance(st.get("name"), str) or not st["name"].strip():
+            raise SequenceError(f"{where}: missing name")
+        if st.get("type") not in ("joint", "line"):
+            raise SequenceError(f"{where}: type must be 'joint' or 'line', got {st.get('type')!r}")
+        dur = st.get("duration")
+        if not isinstance(dur, (int, float)) or not math.isfinite(dur) or dur <= 0:
+            raise SequenceError(f"{where}: duration must be > 0 s, got {dur!r}")
+        if st["type"] == "line":
+            if st.get("arm") not in config.SIDES:
+                raise SequenceError(f"{where}: a line step needs arm 'left' or 'right'")
+            tg = st.get("target")
+            if not (isinstance(tg, dict) and len(tg.get("pos", [])) == 3 and len(tg.get("wxyz", [])) == 4):
+                raise SequenceError(f"{where}: a line step needs target {{pos: [x,y,z], wxyz: [w,x,y,z]}}")
+        for key in ("hand_start", "hand_end"):
+            h = st.get(key)
+            if not isinstance(h, dict):
+                raise SequenceError(f"{where}: missing {key}")
+            for s in config.SIDES:
+                v = h.get(s)
+                if not isinstance(v, (int, float)) or not 0.0 <= v <= 1.0:
+                    raise SequenceError(f"{where}: {key}.{s} must be between 0 (closed) and 1 (open)")
+        traj = st.get("traj")
+        if not isinstance(traj, dict):
+            raise SequenceError(f"{where}: missing traj")
+        lens = set()
+        for s in config.SIDES:
+            t = traj.get(s)
+            if not isinstance(t, list) or len(t) < 2:
+                raise SequenceError(f"{where}: traj.{s} needs at least 2 samples")
+            for k, q in enumerate(t):
+                _vec7(q, f"{where} traj.{s}[{k}]")
+            lens.add(len(t))
+        if len(lens) != 1:
+            raise SequenceError(f"{where}: left and right have different sample counts {sorted(lens)}")
+        first = np.array([traj[s][0] for s in config.SIDES])
+        if prev_last is not None and np.max(np.abs(first - prev_last)) > CONTINUITY_TOL:
+            raise SequenceError(f"{where}: does not start where the previous step ended "
+                                f"(off by {np.degrees(np.max(np.abs(first - prev_last))):.2f} deg)")
+        prev_last = np.array([traj[s][-1] for s in config.SIDES])
+    return seq
+
+
+def step_arrays(step: dict) -> Dict[str, np.ndarray]:
+    return {s: np.asarray(step["traj"][s], dtype=float) for s in config.SIDES}
+
+
+def safety_problems(seq: dict, checker=None, max_speed: float = config.MAX_JOINT_SPEED) -> List[str]:
+    """Speed (and, with a CollisionChecker, self-collision) problems of every step, in plain words."""
+    from g1_core import max_speed as peak
+    problems = []
+    for i, st in enumerate(seq["steps"], start=1):
+        arrs = step_arrays(st)
+        v = max(peak(arrs[s], st["duration"]) for s in config.SIDES)
+        if v > max_speed:
+            problems.append(f"step {i} ({st['name']}): too fast, {v:.2f} rad/s (limit {max_speed})")
+        if checker is not None:
+            hit, frac = checker.check_traj(arrs)
+            if hit:
+                problems.append(f"step {i} ({st['name']}): collision at {frac:.0%} of step: {hit}")
+    return problems
