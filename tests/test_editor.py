@@ -193,3 +193,31 @@ def test_pick_without_lift(studio):
     assert [it.name for it in studio.intents] == ["pre-grasp", "approach", "grasp"]
     assert studio.intents[-1].hand_end["right"] == 0.0
     assert sq.safety_problems(studio.to_sequence(), studio.cc) == []
+
+
+def test_joint_step_one_arm_holds_the_other(studio):
+    q = {s: studio.home[s].copy() for s in config.SIDES}
+    q["right"][3] += 0.3
+    q["left"][3] += 0.3                                    # ignored: only the right arm moves
+    studio.add_joint_step("right only", q, OPEN, 1.0, arm="right")
+    tr = studio.intents[0].built["traj"]
+    assert np.allclose(tr["left"][-1], studio.home["left"]) and abs(tr["right"][-1][3] - q["right"][3]) < 1e-4
+    studio.set_arm(0, "both")
+    assert abs(studio.intents[0].built["traj"]["left"][-1][3] - q["left"][3]) < 1e-4
+
+
+def test_two_hand_line_step_and_round_trip(studio):
+    ups = {s: studio.arms[s].fk(studio.home[s]) for s in config.SIDES}
+    targets = {s: pin.SE3(ups[s].rotation, ups[s].translation + np.array([0.06, 0.0, 0.04])) for s in config.SIDES}
+    studio.add_line_step("both forward", "both", targets, OPEN, 2.0)
+    for s in config.SIDES:
+        assert np.linalg.norm(studio.point_pose(0, s).translation - targets[s].translation) < 1e-3
+    studio.save("both_line")
+    other = editor.Studio(studio.arms, studio.cc)
+    other.load("both_line")
+    assert other.intents[0].arm == "both" and set(editor.targets_of(other.intents[0])) == set(config.SIDES)
+
+
+def test_plan_pick_with_chosen_arm(studio):
+    side, _ = studio.plan_pick([0.30, -0.05, 0.15], replace=True, arm="right")
+    assert side == "right"

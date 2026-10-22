@@ -42,11 +42,24 @@ class Intent:
     name: str
     kind: str                                   # "joint" or "line"
     duration: float
-    end: Dict[str, np.ndarray]                  # joint step: end pose of both arms
+    end: Dict[str, np.ndarray]                  # joint step: end pose (used for the arms that move)
     hand_end: Dict[str, float]
-    arm: Optional[str] = None                   # line step only
-    target: Optional[pin.SE3] = None            # line step only
+    arm: Optional[str] = None                   # arms that move: "left", "right" or "both" (None = both)
+    target: Optional[object] = None             # line step: pin.SE3 (one arm) or {side: pin.SE3} (both)
     built: dict = field(default_factory=dict)   # sequence.make_step() output
+
+
+ARM_CHOICES = ("both", "right", "left")
+
+
+def arms_of(arm: Optional[str]) -> List[str]:
+    """Sides that move for an arm choice ("both"/None = both)."""
+    return list(config.SIDES) if arm in (None, "both") else [arm]
+
+
+def targets_of(it: "Intent") -> Dict[str, pin.SE3]:
+    """Line-step targets as {side: SE3}."""
+    return dict(it.target) if isinstance(it.target, dict) else {it.arm: it.target}
 
 
 def _copy_q(q):
@@ -87,15 +100,18 @@ class Studio:
     # ── building ──
     def _build(self, it: Intent, start: Dict[str, np.ndarray], hand_start: Dict[str, float]) -> dict:
         n = gc.n_samples(it.duration)
+        moving = arms_of(it.arm)
         if it.kind == "joint":
-            traj = {s: gc.joint_traj(start[s], it.end[s], n) for s in config.SIDES}
+            # arms that do not move in this step hold wherever the previous step left them
+            traj = {s: gc.joint_traj(start[s], it.end[s] if s in moving else start[s], n) for s in config.SIDES}
         else:
-            other = "left" if it.arm == "right" else "right"
-            moving = gc.line_traj(self.arms[it.arm], start[it.arm], it.target, n)
-            if moving is None:
-                raise StepError(f"'{it.name}': the straight line cannot be followed "
-                                "(out of reach or an arm flip); add an intermediate step")
-            traj = {it.arm: moving, other: np.tile(start[other], (n, 1))}
+            traj = {s: np.tile(start[s], (n, 1)) for s in config.SIDES}
+            for s, tg in targets_of(it).items():
+                line = gc.line_traj(self.arms[s], start[s], tg, n)
+                if line is None:
+                    raise StepError(f"'{it.name}': the {s} hand's straight line cannot be followed "
+                                    "(out of reach or an arm flip); add an intermediate step")
+                traj[s] = line
         v = max(gc.max_speed(traj[s], it.duration) for s in config.SIDES)
         if v > config.MAX_JOINT_SPEED:
             raise StepError(f"'{it.name}': too fast ({v:.1f} rad/s, limit {config.MAX_JOINT_SPEED}); "
@@ -105,7 +121,8 @@ class Studio:
             raise StepError(f"'{it.name}': collision at {frac:.0%} of step: {hit}")
         target = None
         if it.kind == "line":
-            target = {"pos": it.target.translation.tolist(), "wxyz": gc.wxyz_of(it.target)}
+            tg = {s: {"pos": t.translation.tolist(), "wxyz": gc.wxyz_of(t)} for s, t in targets_of(it).items()}
+            target = tg if it.arm == "both" else tg[it.arm]
         step = sq.make_step(it.name, it.kind, it.duration, traj, hand_start, it.hand_end,
                             arm=it.arm, target=target)
         if it.kind == "line":
@@ -127,12 +144,29 @@ class Studio:
     def _commit(self, intents: List[Intent]) -> None:
         self.intents = self.rebuild(intents)
 
-    def add_joint_step(self, name: str, q_end, hands_end, duration: float) -> None:
-        self._commit(self.intents + [Intent(name, "joint", duration, _copy_q(q_end), dict(hands_end))])
+    def add_joint_step(self, name: str, q_end, hands_end, duration: float, arm: str = "both") -> None:
+        """Joint step to q_end for the chosen arm(s); the other arm holds."""
+        self._commit(self.intents + [Intent(name, "joint", duration, _copy_q(q_end), dict(hands_end), arm)])
 
-    def add_line_step(self, name: str, arm: str, target: pin.SE3, hands_end, duration: float) -> None:
+    def add_line_step(self, name: str, arm: str, target, hands_end, duration: float) -> None:
+        """Straight hand path(s): arm "left"/"right" with an SE3, or "both" with {side: SE3}."""
+        if arm == "both" and not (isinstance(target, dict) and set(target) == set(config.SIDES)):
+            raise StepError("a two-hand line step needs a target for each hand")
         q_prev, _ = self.end_pose()
         self._commit(self.intents + [Intent(name, "line", duration, q_prev, dict(hands_end), arm, target)])
+
+    def set_arm(self, index: int, arm: str) -> None:
+        """Which arm(s) a JOINT step moves (the others hold); line steps keep their arms."""
+        if not 0 <= index < len(self.intents):
+            raise StepError("no such step")
+        if arm not in ARM_CHOICES:
+            raise StepError(f"arm must be one of {ARM_CHOICES}")
+        if self.intents[index].kind != "joint":
+            raise StepError("a line step's arms are fixed by its targets; re-add it to change them")
+        new = list(self.intents)
+        new[index] = copy.copy(new[index])
+        new[index].arm = arm
+        self._commit(new)
 
     PICK_TIME_SCALES = (1.0, 1.5, 2.0)
 
@@ -166,9 +200,9 @@ class Studio:
         # (1.5x, then 2x) before refusing. Only the timing changes, never the path.
         for k, scale in enumerate(self.PICK_TIME_SCALES):
             new = [
-                Intent("pre-grasp", "joint", 1.5 * scale, q_pre, opened),
+                Intent("pre-grasp", "joint", 1.5 * scale, q_pre, opened, arm),
                 Intent("approach", "line", 2.0 * scale, q_pre, opened, arm, pin.SE3(rotation, obj)),
-                Intent("grasp", "joint", 1.0, None, closed),            # end filled after approach
+                Intent("grasp", "joint", 1.0, None, closed, arm),       # end filled after approach
             ]
             if lift > 0:
                 new.append(Intent("lift", "line", 1.0 * scale, None, closed, arm,
@@ -222,13 +256,15 @@ class Studio:
         return False
 
     def plan_pick(self, obj_xyz, approach_dist: float = 0.10, lift: float = 0.08,
-                  replace: bool = False) -> Tuple[str, str]:
+                  replace: bool = False, arm: str = "auto") -> Tuple[str, str]:
         """Pick the object at obj_xyz automatically: the arm on the object's side first, then the
         other; approaches front, above, side; for each, hand orientations from orientation_variants().
         The first candidate that is reachable, collision-free and within the speed limit wins.
         Returns (arm, description); nothing changes if none works."""
         obj = np.asarray(obj_xyz, dtype=float)
         sides = ["right", "left"] if obj[1] <= 0 else ["left", "right"]
+        if arm in config.SIDES:
+            sides = [arm]                                  # the user chose the arm
         saved_intents = list(self.intents)
         if replace:
             self.intents = []
@@ -265,10 +301,13 @@ class Studio:
         new = [copy.copy(it) for it in self.intents]
         it = new[index]
         old_end = np.array(it.built["traj"][side][-1])
+        if side not in arms_of(it.arm):
+            raise StepError(f"'{it.name}' does not move the {side} arm")
         if it.kind == "line":
-            if it.arm != side:
-                raise StepError(f"'{it.name}' moves the {it.arm} arm only")
-            it.target = target
+            if it.arm == "both":
+                it.target = dict(targets_of(it), **{side: target})
+            else:
+                it.target = target
         else:
             q, ok = self.solve_anywhere(side, target, old_end)
             if not ok:
@@ -365,9 +404,13 @@ class Studio:
         intents = []
         for st in seq["steps"]:
             end = {s: np.array(st["traj"][s][-1]) for s in config.SIDES}
-            target = gc.se3_from(st["target"]["pos"], st["target"]["wxyz"]) if st["type"] == "line" else None
+            arm, target = st.get("arm", "both"), None
+            if st["type"] == "line":
+                tg = st["target"]
+                target = ({s: gc.se3_from(tg[s]["pos"], tg[s]["wxyz"]) for s in config.SIDES}
+                          if arm == "both" else gc.se3_from(tg["pos"], tg["wxyz"]))
             intents.append(Intent(st["name"], st["type"], st["duration"], end, dict(st["hand_end"]),
-                                  st.get("arm"), target))
+                                  arm, target))
         home_old, intents_old = self.home, self.intents
         self.home = {s: np.array(seq["home"][s], dtype=float) for s in config.SIDES}
         try:
@@ -623,6 +666,8 @@ class EditorApp:
             self.pick_dist = g.add_number("Approach distance (m)", 0.10, min=0.02, max=0.3, step=0.01)
             self.pick_lift = g.add_number("Lift height (m)", 0.08, min=0.0, max=0.3, step=0.01)
             self.do_lift = g.add_checkbox("Lift after grasp", True, hint="Off: the pick ends holding at the grasp")
+            self.pick_arm = g.add_dropdown("Pick with", ["auto", "right", "left"],
+                                           hint="auto: the arm on the ball's side first")
             self.replace_seq = g.add_checkbox("Replace sequence", True, hint="Off: add the pick after the current steps")
             self.plan_btn = g.add_button("Plan pick at ball", color="green")
             with g.add_folder("Move the hand"):
@@ -634,6 +679,8 @@ class EditorApp:
             with g.add_folder("Add step"):
                 self.step_name = g.add_text("Name", "step")
                 self.step_kind = g.add_dropdown("Motion", ["joint (fast)", "line (precise)"])
+                self.step_arms = g.add_dropdown("Arms that move", list(ARM_CHOICES),
+                                                hint="The other arm holds where it was")
                 self.step_dur = g.add_number("Duration (s)", 1.0, min=0.2, max=30.0, step=0.1)
                 self.add_btn = g.add_button("Add step")
             with g.add_folder("Advanced", expand_by_default=False):
@@ -652,6 +699,8 @@ class EditorApp:
             with g.add_folder("Selected step"):
                 g.add_markdown("Select here or **click a point in 3D**.")
                 self.step_sel = g.add_dropdown("Step", ["(none)"])
+                self.card_arms = g.add_dropdown("Arms that move", list(ARM_CHOICES),
+                                                hint="Joint steps only; the other arm holds")
                 self.card_dur = g.add_number("Duration (s)", 1.0, min=0.2, max=30.0, step=0.1)
                 self.card_dur_btn = g.add_button("Set duration")
                 self.card_hand = {s: g.add_dropdown(f"{s} hand at end", ["open", "closed"]) for s in config.SIDES}
@@ -699,8 +748,8 @@ class EditorApp:
             sl.on_update(lambda _, i=i: self._on_slider(i))
         for s, sl in self.hand_sliders.items():
             sl.on_update(lambda _, s=s: self.hands.__setitem__(s, float(self.hand_sliders[s].value)))
-        self.add_btn.on_click(lambda _: self._guard(self._on_add))
-        self.pick_btn.on_click(lambda _: self._guard(self._on_pick))
+        self.add_btn.on_click(lambda _: self._guard(self._on_add, None))
+        self.pick_btn.on_click(lambda _: self._guard(self._on_pick, None))
         self.plan_btn.on_click(lambda _: self._guard(self._on_plan, None))
         self.ball.on_update(lambda _: self._on_ball())
         self.pick_xyz.on_update(lambda _: self._on_pick_xyz())
@@ -711,6 +760,7 @@ class EditorApp:
                                                        "duration set"))
         for s, dd in self.card_hand.items():
             dd.on_update(lambda _, s=s: self._on_card_hand(s))
+        self.card_arms.on_update(lambda _: self._on_card_arms())
         self.card_up.on_click(lambda _: self._card(lambda i: self.studio.move(i, -1), "moved earlier", -1))
         self.card_down.on_click(lambda _: self._card(lambda i: self.studio.move(i, 1), "moved later", 1))
         self.card_del.on_click(lambda _: self._card(self.studio.delete, "step deleted", None))
@@ -821,6 +871,7 @@ class EditorApp:
         it = self.studio.intents[i]
         self._syncing_card = True
         try:
+            self.card_arms.value = it.arm or "both"
             self.card_dur.value = float(it.duration)
             for s, dd in self.card_hand.items():
                 dd.value = "open" if it.hand_end[s] >= 0.5 else "closed"
@@ -836,6 +887,16 @@ class EditorApp:
         value = 1.0 if self.card_hand[side].value == "open" else 0.0
         self._guard(lambda: self.studio.set_hand_end(i, side, value), f"{side} hand at end of step {i + 1}: "
                                                                         f"{self.card_hand[side].value}")
+
+    def _on_card_arms(self):
+        if getattr(self, "_syncing_card", False):
+            return
+        i = self._selected()
+        if i is None:
+            return
+        arm = self.card_arms.value
+        self._guard(lambda: self.studio.set_arm(i, arm), f"step {i + 1} moves: {arm}")
+        self._on_step_selected()                 # shows the real value if it was refused
 
     def _on_card_drag(self):
         i = self._selected()
@@ -923,7 +984,7 @@ class EditorApp:
         used = set()
         for i, it in enumerate(self.studio.intents, start=1):
             hands = " ".join(f"{s[0].upper()}:{'open' if it.hand_end[s] >= 0.5 else 'closed'}" for s in config.SIDES)
-            arm = f" {it.arm}" if it.kind == "line" else ""
+            arm = f", {it.arm or 'both'}"
             pts = []
             for s in self.studio.moved_sides(it):
                 used.add(s)
@@ -1006,16 +1067,15 @@ class EditorApp:
     def _on_add(self):
         name = self.step_name.value.strip() or f"step{len(self.studio.intents) + 1}"
         dur = float(self.step_dur.value)
+        arm = self.step_arms.value
         if self.step_kind.value.startswith("joint"):
-            self.studio.add_joint_step(name, self.q, self.hands, dur)
+            self.studio.add_joint_step(name, self.q, self.hands, dur, arm)
+        elif arm == "both":
+            targets = {s: self.studio.arms[s].fk(self.q[s]) for s in config.SIDES}
+            self.studio.add_line_step(name, "both", targets, self.hands, dur)
         else:
-            q_prev, _ = self.studio.end_pose()
-            other = "left" if self.side == "right" else "right"
-            if np.max(np.abs(q_prev[other] - self.q[other])) > 1e-4:
-                raise StepError("a line step moves one arm; the other arm must stay where it was")
-            self.studio.add_line_step(name, self.side, self.studio.arms[self.side].fk(self.q[self.side]),
-                                      self.hands, dur)
-        self._say(f"added '{name}'")
+            self.studio.add_line_step(name, arm, self.studio.arms[arm].fk(self.q[arm]), self.hands, dur)
+        self._say(f"added '{name}' ({arm})")
 
     def _set_ball_label(self, p) -> None:
         """xyz next to the ball. Labels cannot change their text: adding one under the same name
@@ -1085,7 +1145,7 @@ class EditorApp:
         obj = np.asarray(self.ball.position, dtype=float)
         self._say("planning ...")
         side, approach = self.studio.plan_pick(obj, float(self.pick_dist.value), self._lift(),
-                                               replace=bool(self.replace_seq.value))
+                                               replace=bool(self.replace_seq.value), arm=self.pick_arm.value)
         self.side = side
         self.arm_dd.value = side
         self.q, self.hands = self.studio.end_pose()
