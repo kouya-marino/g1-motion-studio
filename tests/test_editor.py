@@ -8,7 +8,8 @@ import editor
 import sequence as sq
 
 OPEN = {s: 1.0 for s in config.SIDES}
-RAISE = {"left": np.zeros(7), "right": np.array([0.0, -1.2, 0.0, 1.0, 0.0, 0.0, 0.0])}
+# right arm raised from the side; left arm stays at the default home
+RAISE = {"left": np.array(config.HOME["left"]), "right": np.array([0.0, -1.2, 0.0, 1.0, 0.0, 0.0, 0.0])}
 
 
 @pytest.fixture(scope="module")
@@ -63,7 +64,7 @@ def test_colliding_step_is_refused(studio):
     a = studio.arms["right"]
     q, _ = a.solve(pin.SE3(a.fk(a.q_rest).rotation, np.array([0.05, 0.0, 0.25])), a.q_rest, position_only=True)
     with pytest.raises(editor.StepError, match="collision"):
-        studio.add_joint_step("into chest", {"left": np.zeros(7), "right": q}, OPEN, 2.0)
+        studio.add_joint_step("into chest", {"left": np.array(config.HOME["left"]), "right": q}, OPEN, 2.0)
 
 
 def test_edit_duration_rebuilds_and_keeps_continuity(studio):

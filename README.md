@@ -28,9 +28,9 @@ Run the tests: `python -m pytest` (no robot needed).
      grasp (hand closes), lift; hand orientation = gizmo orientation. All or nothing.
    - *Sequence:* list, **Play preview**, delete last, move/duration edits (trajectories are rebuilt),
      **Use current pose as home**, Save / Load.
-   - **Home:** the default home is all joints 0 (forearms straight forward). G1 rests with the elbows
-     at about 80°, so build sequences from a home near the real rest pose, or the player will refuse a
-     start offset above 60°.
+   - **Home:** the default home is G1's own default arm position (elbows ~56°, measured 2026-10-22).
+     If the arms rest elsewhere, press **Use robot pose as home** (Robot panel); the player refuses a start
+     offset above 60°.
 2. **Check:** `python player.py sequences/NAME.json --iface eth0 --dry-run` — validates, reads the
    measured arm pose, prints measured vs first-sample angles and the start offset. Nothing is sent.
 3. **Play** (see Safety first): stop the arm server (WebApp Menu → Modules → g1-armserver), then in tmux:
