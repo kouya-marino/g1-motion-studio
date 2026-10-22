@@ -1,0 +1,90 @@
+"""Editor logic (Studio, no GUI): example pick, all-or-nothing, rebuild on edits, save/load."""
+import numpy as np
+import pinocchio as pin
+import pytest
+
+import config
+import editor
+import sequence as sq
+
+OPEN = {s: 1.0 for s in config.SIDES}
+RAISE = {"left": np.zeros(7), "right": np.array([0.0, -1.2, 0.0, 1.0, 0.0, 0.0, 0.0])}
+
+
+@pytest.fixture(scope="module")
+def shared():
+    st = editor.Studio()
+    return st.arms, st.cc
+
+
+@pytest.fixture
+def studio(shared, tmp_path, monkeypatch):
+    monkeypatch.setattr(config, "SEQUENCE_DIR", str(tmp_path))
+    return editor.Studio(*shared)
+
+
+def forward(studio):
+    """Hand pointing forward (+x), the zero-pose wrist orientation."""
+    return studio.arms["right"].fk(np.zeros(7)).rotation
+
+
+def build_example(studio):
+    studio.add_joint_step("raise from the side", RAISE, OPEN, 1.0)
+    studio.add_pick("right", [0.35, -0.20, 0.05], forward(studio), "front", 0.10, 0.08)
+
+
+def test_example_pick(studio):
+    build_example(studio)
+    names = [it.name for it in studio.intents]
+    assert names == ["raise from the side", "pre-grasp", "approach", "grasp", "lift"]
+    grasp_end = np.array(studio.intents[3].built["traj"]["right"][-1])
+    tcp = studio.arms["right"].fk(grasp_end).translation
+    assert np.linalg.norm(tcp - [0.35, -0.20, 0.05]) < 1e-3
+    assert studio.intents[3].hand_end["right"] == 0.0 and studio.intents[1].hand_end["right"] == 1.0
+    seq = studio.to_sequence()
+    assert sq.safety_problems(seq, studio.cc) == []
+
+
+def test_pick_is_all_or_nothing(studio):
+    studio.add_joint_step("raise", RAISE, OPEN, 1.0)
+    before = list(studio.intents)
+    with pytest.raises(editor.StepError):
+        studio.add_pick("right", [1.5, -0.2, 0.05], forward(studio), "front")   # out of reach
+    assert studio.intents == before
+
+
+def test_too_fast_step_is_refused(studio):
+    with pytest.raises(editor.StepError, match="too fast"):
+        studio.add_joint_step("snap", RAISE, OPEN, 0.2)
+    assert studio.intents == []
+
+
+def test_colliding_step_is_refused(studio):
+    a = studio.arms["right"]
+    q, _ = a.solve(pin.SE3(a.fk(a.q_rest).rotation, np.array([0.05, 0.0, 0.25])), a.q_rest, position_only=True)
+    with pytest.raises(editor.StepError, match="collision"):
+        studio.add_joint_step("into chest", {"left": np.zeros(7), "right": q}, OPEN, 2.0)
+
+
+def test_edit_duration_rebuilds_and_keeps_continuity(studio):
+    build_example(studio)
+    studio.set_duration(0, 2.0)
+    assert studio.intents[0].duration == 2.0
+    sq.validate_sequence(studio.to_sequence())          # continuity still holds
+
+
+def test_save_load_round_trip(studio):
+    build_example(studio)
+    path = studio.save("example_pick")
+    other = editor.Studio(studio.arms, studio.cc)
+    other.load("example_pick")
+    assert [it.name for it in other.intents] == [it.name for it in studio.intents]
+    a = np.array(sq.load(path)["steps"][-1]["traj"]["right"])
+    b = np.array(other.to_sequence()["steps"][-1]["traj"]["right"])
+    assert np.max(np.abs(a - b)) < 1e-3
+
+
+def test_bad_file_name(studio):
+    build_example(studio)
+    with pytest.raises(editor.StepError, match="file name"):
+        studio.save("../escape")
