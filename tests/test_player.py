@@ -229,3 +229,24 @@ def test_closed_editor_pipe_aborts_and_still_releases(seq, monkeypatch):
     p.release()
     w = [x[2] for x in io.writes]
     assert w[-1] == 0.0 and max(abs(a - b) for a, b in zip(w, w[1:])) < 0.01   # smooth, no jump
+
+
+def test_hold_at_end_keeps_the_last_pose(seq):
+    """--hold-at-end: no return; the end pose is held at full weight, then released smoothly."""
+    c_back, c_hold = Clock(), Clock()
+    _run(seq, FakeIO(c_back, _measured(seq)), c_back)
+    io = FakeIO(c_hold, _measured(seq))
+    p = player.Player(io, now=c_hold.now, sleep=c_hold.sleep, log=lambda *_: None)
+    p.run(seq, _measured(seq), back=False, hold_end=5.0)
+    assert p.holding and p.weight == 1.0
+    last = {s: np.array(seq["steps"][-1]["traj"][s][-1]) for s in config.SIDES}
+    held = [x for x in io.writes if x[0] > c_hold.t - 5.0]
+    assert held and all(np.allclose(x[1][s], last[s]) and x[2] == 1.0 for x in held for s in config.SIDES)
+    p.release()
+    assert io.writes[-1][2] == 0.0
+    # 5 s of hold instead of the 3 s return
+    assert abs((c_hold.t - c_back.t) - (5.0 - config.MOVE_TO_START_S)) < 0.1
+
+
+def test_hold_at_end_limit():
+    assert player.main([EXAMPLE, "--dry-run", "--hold-at-end", str(config.HOLD_AT_END_MAX_S + 1)]) == 2

@@ -38,7 +38,7 @@ Run the tests: `python -m pytest` (no robot needed).
    measured arm pose, prints measured vs first-sample angles and the start offset. Nothing is sent.
 3. **Play** (see Safety first): stop the arm server (WebApp Menu → Modules → g1-armserver), then in tmux:
    `python player.py sequences/NAME.json --iface eth0 --speed 0.25`, press Enter. Options:
-   `--no-hands`, `--no-return`, `--speed 0.25..1.0`, `--force-start`, `--sim` (unitree_mujoco, not installed yet).
+   `--no-hands`, `--no-return`, `--hold-at-end 60` (Ctrl+C releases), `--speed 0.25..1.0`, `--force-start`, `--sim` (unitree_mujoco, not installed yet).
 
 ## Playing from the editor (Robot panel)
 The editor can start `player.py` for you; the player still does every check and ramp.
@@ -46,6 +46,9 @@ The editor can start `player.py` for you; the player still does every check and 
 2. **Use robot pose as home** — reads the real arm angles (read-only), so the sequence starts where the arms are.
 3. Build or load the sequence; check it with **Play preview**.
 4. Set **Speed** (0.25 first), **Use hands** (off until the hands are fitted), **Return to start**.
+   **Hold at end (max 60 s)** keeps the arms at the last pose until **STOP robot** (or 60 s), instead of
+   returning. Whatever the choice, the run ends by handing the arms back to G1's controller over 3 s,
+   which brings them to the default pose; STOP does the same.
 5. **Dry run** — the log shows measured vs first-sample angles and the start offset. **Play on robot** is
    enabled only after a successful dry run of exactly this sequence and these options; any change needs a new
    dry run, and so does every real run.

@@ -76,6 +76,7 @@ MAX_JOINT_SPEED = 3.0                  # rad/s, any step above is rejected (edit
 WEIGHT_RAMP_S = 5.0                    # s, arm_sdk weight 0 -> 1
 RELEASE_RAMP_S = 3.0                   # s, weight -> 0 at the end / on abort
 MOVE_TO_START_S = 3.0                  # s, measured pose -> first sample (and back)
+HOLD_AT_END_MAX_S = 60.0               # s, longest "hold at end" before the arms are released anyway
 MAX_START_OFFSET_DEG = 60              # abort unless --force-start
 MAX_TRACKING_ERR = 0.35                # rad, measured vs command
 TRACKING_ERR_TIME = 0.3                # s the error may last before abort

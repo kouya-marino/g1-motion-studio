@@ -783,6 +783,9 @@ class EditorApp:
             g.add_markdown("Stop **g1-armserver** first. Dry run, then Play; **STOP** (top) releases the arms.")
             self.speed = g.add_slider("Speed", config.SPEED_MIN, config.SPEED_MAX, 0.05, config.SPEED_MIN)
             self.ret = g.add_checkbox("Return to start", True)
+            self.hold_end = g.add_checkbox(f"Hold at end (max {config.HOLD_AT_END_MAX_S:.0f} s)", False,
+                                           hint="Keep the arms at the last pose until STOP robot (or the time "
+                                                "limit); replaces Return to start")
             self.dry_btn = g.add_button("Dry run")
             self.run_btn = g.add_button("Play on robot", color="orange", disabled=True)
             self.live_view = g.add_checkbox("Live robot view", False,
@@ -843,8 +846,9 @@ class EditorApp:
         self.stop_btn.on_click(lambda _: self._on_stop())
         self.reset_grp.on_click(lambda ev: self._on_reset(ev.target.value, ev.client))
         self.show_com.on_update(lambda _: self._on_show_com())
-        for h in (self.speed, self.use_hands, self.ret, self.iface):
+        for h in (self.speed, self.use_hands, self.ret, self.hold_end, self.iface):
             h.on_update(lambda _: self._invalidate_dry())
+        self.hold_end.on_update(lambda _: setattr(self.ret, "disabled", bool(self.hold_end.value)))
         self.live_view.on_update(lambda _: self._on_live_view())
 
     def _lift(self) -> float:
@@ -1443,7 +1447,7 @@ class EditorApp:
             self._say("preview: hold")
             self._animate({s: np.tile(end[s], (2, 1)) for s in config.SIDES}, 1.0)
             warn = None
-            if self.ret.value:
+            if self.ret.value and not self.hold_end.value:
                 self._say("preview: back to home")
                 n = gc.n_samples(config.MOVE_TO_START_S)
                 back = {s: gc.joint_traj(end[s], home[s], n) for s in config.SIDES}
@@ -1561,6 +1565,9 @@ class EditorApp:
     def _robot_line(self, line: str):
         self.robot_log = (self.robot_log + [line])[-12:]
         self.robot_md.content = "```\n" + "\n".join(self.robot_log) + "\n```"
+        if line.startswith("holding the end pose"):
+            self._say(f"holding the end pose: press **STOP robot** to release "
+                      f"(released anyway after {config.HOLD_AT_END_MAX_S:.0f} s)")
 
     def _invalidate_dry(self):
         if getattr(self, "runner", None) is not None and self.runner.dry_ok_for is not None:
@@ -1573,9 +1580,16 @@ class EditorApp:
         args = [RUN_FILE, "--iface", self.iface.value.strip() or "eth0", "--speed", f"{float(self.speed.value):.2f}"]
         if not self.use_hands.value:
             args.append("--no-hands")
-        if not self.ret.value:
+        if self.hold_end.value:
+            args += ["--hold-at-end", f"{config.HOLD_AT_END_MAX_S:.0f}"]
+        elif not self.ret.value:
             args.append("--no-return")
         return args
+
+    def _end_words(self) -> str:
+        if self.hold_end.value:
+            return f"holds the end pose up to {config.HOLD_AT_END_MAX_S:.0f} s (STOP robot releases)"
+        return "returns to start" if self.ret.value else "stays at the end"
 
     def _run_signature(self) -> str:
         # Studio replaces (never mutates) its intents list and home dict on every change, so the
@@ -1618,7 +1632,8 @@ class EditorApp:
         with client.gui.add_modal("Play on the real robot?") as modal:
             client.gui.add_markdown(
                 f"Speed **{float(self.speed.value):.2f}**, hands **{'on' if self.use_hands.value else 'off'}**, "
-                f"{'returns to start' if self.ret.value else 'stays at the end'}.\n\n"
+                f"{self._end_words()}. After that the arms are handed back to G1's controller, which "
+                "brings them to the default pose.\n\n"
                 "- Unitree **remote in hand**\n- **1 m clear** around the arms\n"
                 "- **g1-armserver stopped**, no WebApp arm actions\n\nType **PLAY** to start.")
             word = client.gui.add_text("Type PLAY", "")

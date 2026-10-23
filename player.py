@@ -9,7 +9,8 @@ Run it inside tmux, with the Unitree remote in hand and 1 m clear around the arm
 
 Order: validate (speed + self-collision) -> read the measured pose -> summary (--dry-run stops) ->
 Enter -> weight 0->1 over WEIGHT_RAMP_S holding the measured pose -> min-jerk to the first sample ->
-play -> hold 1 s -> back to the measured pose (unless --no-return) -> ALWAYS weight ->0 over
+play -> hold 1 s -> back to the measured pose (unless --no-return), or with --hold-at-end S keep holding
+the end pose up to S s (Ctrl+C / the editor's STOP ends the hold) -> ALWAYS weight ->0 over
 RELEASE_RAMP_S holding the last command (finally, Ctrl+C, SIGTERM, abort).
 """
 import argparse
@@ -170,6 +171,7 @@ class Player:
         self.overruns_5ms = 0
         self._err_since: Optional[float] = None
         self.dt = 1.0 / config.CONTROL_HZ
+        self.holding = False                  # in the hold at the end (the sequence itself is done)
 
     # one control tick at an absolute deadline
     def _tick(self, deadline: float, q: Dict[str, np.ndarray], weight: float, hand=None, check=True):
@@ -255,7 +257,7 @@ class Player:
                 self.log(f"release: write failed ({e})")
             self.weight = w0 * (1.0 - k / n)
 
-    def run(self, seq: dict, q_meas, back: bool = True):
+    def run(self, seq: dict, q_meas, back: bool = True, hold_end: float = 0.0):
         first = {s: np.array(seq["steps"][0]["traj"][s][0]) for s in config.SIDES}
         self.ramp_in(q_meas)
         self.move(q_meas, first, config.MOVE_TO_START_S)
@@ -263,7 +265,12 @@ class Player:
             self.log(f"step {i}/{len(seq['steps'])}: {step['name']}")
             self.play_step(step)
         self.hold(1.0)
-        if back:
+        if hold_end > 0:                       # Ctrl+C / STOP ends it early; the watchdogs stay on
+            self.holding = True
+            self.log(f"holding the end pose (up to {hold_end:.0f} s): STOP releases the arms")
+            self.hold(hold_end)
+            self.log("hold time over: releasing")
+        elif back:
             self.move(self.last_cmd, q_meas, config.MOVE_TO_START_S)
 
 
@@ -320,6 +327,9 @@ def main(argv=None) -> int:
     ap.add_argument("--sim", action="store_true", help="unitree_mujoco: domain 1, lo, rt/lowcmd, no hands")
     ap.add_argument("--no-hands", action="store_true")
     ap.add_argument("--no-return", action="store_true")
+    ap.add_argument("--hold-at-end", type=float, default=0.0, metavar="S",
+                    help=f"hold the end pose up to S s (max {config.HOLD_AT_END_MAX_S:.0f}) instead of returning; "
+                         "Ctrl+C releases")
     ap.add_argument("--dry-run", action="store_true", help="checks and summary only; nothing is sent")
     ap.add_argument("--speed", type=float, default=1.0, help=f"{config.SPEED_MIN} .. {config.SPEED_MAX}")
     ap.add_argument("--force-start", action="store_true",
@@ -351,6 +361,11 @@ def main(argv=None) -> int:
         print("real-robot playback is disabled (config.REAL_ROBOT_LOCKOUT): "
               + config.REAL_ROBOT_LOCKOUT)
         return 2
+    if not 0.0 <= args.hold_at_end <= config.HOLD_AT_END_MAX_S:
+        print(f"--hold-at-end must be between 0 and {config.HOLD_AT_END_MAX_S:.0f} s")
+        return 2
+    if args.hold_at_end > 0:
+        args.no_return = True                  # holding the end pose replaces the return
     if not config.SPEED_MIN <= args.speed <= config.SPEED_MAX:
         print(f"--speed must be between {config.SPEED_MIN} and {config.SPEED_MAX}")
         return 2
@@ -369,7 +384,9 @@ def main(argv=None) -> int:
     io = RobotIO(args.iface, sim=args.sim)
     q_meas = wait_lowstate(io)
     total = sum(st["duration"] for st in seq["steps"]) / args.speed
-    print(f"{args.file}: {len(seq['steps'])} steps, {total:.1f} s at speed {args.speed}")
+    end = (f"then holds the end pose up to {args.hold_at_end:.0f} s (STOP releases)" if args.hold_at_end > 0
+           else "then stays at the end" if args.no_return else "then returns to the start pose")
+    print(f"{args.file}: {len(seq['steps'])} steps, {total:.1f} s at speed {args.speed}, {end}")
     if q_meas is None:
         print(f"no rt/lowstate within {config.LOWSTATE_FIRST_TIMEOUT:.0f} s on {args.iface}"
               + (" (dry run: start offset not checked)" if args.dry_run else ""))
@@ -413,10 +430,16 @@ def main(argv=None) -> int:
     player = Player(io, hands, speed=args.speed, log=say, state_out=print_state if args.stream_state else None)
     code = 0
     try:
-        player.run(seq, q_meas, back=not args.no_return)
+        player.run(seq, q_meas, back=not args.no_return, hold_end=args.hold_at_end)
         say("done")
-    except (Abort, KeyboardInterrupt) as e:
-        say(f"aborted: {e or 'Ctrl+C'}")
+    except KeyboardInterrupt:
+        if player.holding:                     # the sequence finished; STOP just ends the hold
+            say("hold ended by STOP")
+        else:
+            say("aborted: Ctrl+C")
+            code = 1
+    except Abort as e:
+        say(f"aborted: {e}")
         code = 1
     finally:
         signal.signal(signal.SIGINT, signal.SIG_IGN)       # a second Ctrl+C must not cut the release
