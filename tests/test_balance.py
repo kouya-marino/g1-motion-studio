@@ -43,3 +43,12 @@ def test_tilt_moves_the_margin(bal):
     assert abs(up["margin"] - bal.evaluate(HOME)[3]) < 1e-9
     assert lean["shadow"][0] > up["shadow"][0] and lean["margin"] != up["margin"]
     assert lean["poly"].shape[1] == 3
+
+
+def test_parts_follow_the_waist(bal):
+    """Whole-body FK: turning the waist moves the hands, not the feet."""
+    names = ("right_wrist_yaw_link", "right_ankle_roll_link")
+    a = bal.parts(HOME, names=names)
+    b = bal.parts(HOME, waist=(0.3, 0.0, 0.0), names=names)
+    assert np.linalg.norm(a[names[0]].translation - b[names[0]].translation) > 0.05
+    assert np.linalg.norm(a[names[1]].translation - b[names[1]].translation) < 1e-9

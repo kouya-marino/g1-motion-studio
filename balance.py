@@ -80,7 +80,8 @@ class Balance:
 
         The margin is measured along gravity. Returned points are in the pelvis frame, so they draw on
         the upright model: com, shadow (the CoM's floor point along gravity), poly (k, 3 support outline);
-        plus hull (k, 2) and floor_z in the gravity-aligned frame, and margin (m, + inside).
+        plus hull (k, 2) and floor_z in the gravity-aligned frame, margin (m, + inside) and rot (pelvis
+        orientation: gravity-aligned from pelvis).
         """
         q = self.q_full(arms, legs, waist)
         with self._lock:
@@ -92,6 +93,13 @@ class Balance:
         radius = float(getattr(self.geom.geometryObjects[self._soles[0]].geometry, "radius", 0.0))
         floor_z = float(corners_w[:, 2].min() - radius)
         hull = _hull(corners_w[:, :2])
-        return {"com": com, "hull": hull, "floor_z": floor_z, "margin": margin(com_w[:2], hull),
+        return {"com": com, "hull": hull, "floor_z": floor_z, "margin": margin(com_w[:2], hull), "rot": rot,
                 "shadow": rot.T @ np.array([com_w[0], com_w[1], floor_z]),
                 "poly": np.column_stack([hull, np.full(len(hull), floor_z)]) @ rot}
+
+    def parts(self, arms, legs=None, waist=None, names: Sequence[str] = ()) -> Dict[str, pin.SE3]:
+        """Placement of named URDF links (pelvis frame) for a whole-body pose."""
+        q = self.q_full(arms, legs, waist)
+        with self._lock:
+            pin.framesForwardKinematics(self.model, self.data, q)
+            return {n: pin.SE3(self.data.oMf[self.model.getFrameId(n)]) for n in names}

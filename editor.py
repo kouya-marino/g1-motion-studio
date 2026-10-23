@@ -570,7 +570,7 @@ class RobotRunner:
         self._spawn(["--read-pose", "--iface", iface], done, "pose")
 
     def monitor(self, iface: str, on_done=None) -> None:
-        """Read-only live view: the measured pose ~20 Hz (STATE lines) until stop_monitor()."""
+        """Read-only live view: the measured pose ~30 Hz (STATE lines) until stop_monitor()."""
         self._spawn(["--monitor", "--iface", iface], on_done, "monitor")
 
     def stop_monitor(self) -> None:
@@ -642,6 +642,8 @@ class EditorApp:
         import yourdfpy
         urdf = yourdfpy.URDF.load(config.URDF_PATH, mesh_dir=config.MESH_DIR,
                                   build_collision_scene_graph=False, load_collision_meshes=False)
+        # live view: this frame carries the pelvis tilt (IMU) and keeps the feet on the floor
+        self.robot_frame = self.server.scene.add_frame("/robot", show_axes=False)
         self.urdf = ViserUrdf(self.server, urdf, root_node_name="/robot")
         self.urdf_names = list(self.urdf.get_actuated_joint_names())
 
@@ -786,6 +788,8 @@ class EditorApp:
             self.live_view = g.add_checkbox("Live robot view", False,
                                             hint="3D model follows the real robot (read-only)")
             self.robot_md = g.add_markdown("_idle_")
+            with g.add_folder("Live joints", expand_by_default=False):
+                self.joints_md = g.add_markdown(self.JOINTS_IDLE)
             with g.add_folder("Settings", expand_by_default=False):
                 self.iface = g.add_text("DDS interface", "eth0")
                 self.use_hands = g.add_checkbox("Use hands", False)
@@ -852,39 +856,44 @@ class EditorApp:
                  "sim": ((220, 40, 40), "simulated CoM", np.array([0.0, 0.04, 0.0])),
                  "robot": ((40, 110, 230), "robot CoM", np.array([0.0, 0.04, -0.05]))}
 
-    def _update_com(self, arms, legs=None, waist=None, rpy=None, which: str = "sim") -> None:
+    def _update_com(self, arms, legs=None, waist=None, rpy=None, which: str = "sim",
+                    result: Optional[dict] = None, pose=None) -> None:
         """CoM ball, its floor shadow (along gravity), the support area and the margin (display only).
 
         which = "stand": the reference, G1 standing normally with its default arms (config.HOME);
         "sim": the editor's model (standing legs, waist straight, upright);
         "robot": the measured arms, legs, waist and IMU tilt.
+        result: evaluate_tilted() of this pose if already computed; pose: (R, t) pelvis in the scene
+        (live view: tilted model), else the pelvis is the scene origin. Numbers stay in the pelvis frame.
         """
         if getattr(self, "show_com", None) is None or not self.show_com.value:
             return
-        r = self.balance.evaluate_tilted(arms, legs, waist, rpy)
+        r = result if result is not None else self.balance.evaluate_tilted(arms, legs, waist, rpy)
         com, m = r["com"], r["margin"]
+        rot, t = pose if pose is not None else (np.eye(3), np.zeros(3))
+        com_s = rot @ com + t                    # where to draw it
         color, title, offset = self.COM_STYLE[which]
         sc, base = self.server.scene, f"/com/{which}"
         lift = np.array([0.0, 0.0, 0.003])
-        shadow = r["shadow"] + lift
-        # The robot streams at 20 Hz: re-creating nodes that fast never lets the browser draw them, so the
+        shadow = rot @ r["shadow"] + t + lift
+        # The robot streams at 30 Hz: re-creating nodes that fast never lets the browser draw them, so the
         # balls move in place every frame and the rest is redrawn only when it moved > 5 mm (max 2 Hz).
         n = self._com_nodes.get(which)
         if n is None:
             n = self._com_nodes[which] = {
-                "ball": sc.add_icosphere(f"{base}/ball", radius=0.025, color=color, position=com),
+                "ball": sc.add_icosphere(f"{base}/ball", radius=0.025, color=color, position=com_s),
                 "shadow": sc.add_icosphere(f"{base}/shadow", radius=0.02, color=color, position=shadow,
                                            scale=(1.0, 1.0, 0.15)),
                 "drawn": None, "at": 0.0}
-        n["ball"].position, n["shadow"].position = com, shadow
+        n["ball"].position, n["shadow"].position = com_s, shadow
         self._com_info[which] = (com, m)
-        poly = r["poly"] + lift
+        poly = r["poly"] @ rot.T + t + lift
         now, drawn = time.monotonic(), n["drawn"]
         if drawn is None or (now - n["at"] >= 0.5 and (
-                np.linalg.norm(com - drawn[0]) > 0.005 or len(poly) != len(drawn[1])
+                np.linalg.norm(com_s - drawn[0]) > 0.005 or len(poly) != len(drawn[1])
                 or np.max(np.abs(poly - drawn[1])) > 0.005 or (m > 0) != (drawn[2] > 0))):
-            n["drawn"], n["at"] = (com, poly, m), now
-            sc.add_line_segments(f"{base}/drop", np.array([[com, shadow]]), color, thickness=0.002)
+            n["drawn"], n["at"] = (com_s, poly, m), now
+            sc.add_line_segments(f"{base}/drop", np.array([[com_s, shadow]]), color, thickness=0.002)
             edge = color if which == "robot" else (
                 (40, 160, 70) if m > 0.02 else (230, 160, 0) if m > 0 else (230, 40, 40))
             if which != "stand":                 # same feet as the simulated pose
@@ -893,7 +902,7 @@ class EditorApp:
             text = f"{title} ({com[0]:+.3f}, {com[1]:+.3f}, {com[2]:+.3f}) · {self._margin_words(m)}"
             if which == "robot" and "sim" in self._com_info:
                 text += f" · {np.linalg.norm(com - self._com_info['sim'][0]) * 100:.1f} cm from simulated"
-            sc.add_label(f"{base}/label", text, position=com + offset, font_screen_scale=0.8)
+            sc.add_label(f"{base}/label", text, position=com_s + offset, font_screen_scale=0.8)
         self._com_summary()
 
     @staticmethod
@@ -901,7 +910,7 @@ class EditorApp:
         return f"{'inside' if m > 0 else 'OUTSIDE'} feet by {abs(m) * 100:.1f} cm"
 
     def _com_summary(self, force: bool = False) -> None:
-        """One line per CoM under the checkbox (at most 5 updates/s: the robot streams at 20 Hz)."""
+        """One line per CoM under the checkbox (at most 5 updates/s: the robot streams at 30 Hz)."""
         now = time.monotonic()
         if not force and now - self._com_md_at < 0.2:
             return
@@ -1463,22 +1472,64 @@ class EditorApp:
             if name in self.urdf_names:
                 q_full[self.urdf_names.index(name)] = v
         self.urdf.update_cfg(q_full)
+        arms = {s: state[s] for s in config.SIDES}
+        legs, waist, rpy = state.get("legs"), state.get("waist"), state.get("rpy")
+        r = self.balance.evaluate_tilted(arms, legs, waist, rpy)
+        # pelvis tilted by the IMU (yaw ignored: the model stays facing +x), lowest sole point on the floor
+        rot, t = r["rot"], np.array([0.0, 0.0, -config.PELVIS_HEIGHT - r["floor_z"]])
+        self.robot_frame.wxyz, self.robot_frame.position = gc.wxyz_of(pin.SE3(rot, t)), t
         if "cmd" in state:                       # playing: the simulated CoM is the planned pose right now
             self._update_com(state["cmd"])
-        self._update_com({s: state[s] for s in config.SIDES}, state.get("legs"), state.get("waist"),
-                         state.get("rpy"), which="robot")
-        for s in config.SIDES:
-            arm, data = self.studio.arms[s], self._view_data[s]
-            pin.framesForwardKinematics(arm.model, data, np.asarray(state[s], dtype=float))
-            wrist = data.oMf[arm.model.getFrameId(f"{s}_wrist_yaw_link")]
+        self._update_com(arms, legs, waist, rpy, which="robot", result=r, pose=(rot, t))
+        parts = self.balance.parts(arms, legs, waist, self.PART_FRAMES)
+        for s in config.SIDES:                   # whole-body FK: the hands follow the waist too
+            wrist = parts[f"{s}_wrist_yaw_link"]
             for c in ("ok", "hit"):
                 h = self.capsules[s][c]
-                h.position, h.wxyz = wrist.translation, gc.wxyz_of(wrist)
+                h.position, h.wxyz = rot @ wrist.translation + t, gc.wxyz_of(pin.SE3(rot @ wrist.rotation, t))
                 h.visible = c == "ok"
+        self._joints_table(state, parts, t)
+
+    PART_FRAMES = ("left_wrist_yaw_link", "right_wrist_yaw_link", "left_rubber_hand", "right_rubber_hand",
+                   "left_ankle_roll_link", "right_ankle_roll_link", "torso_link", "head_link")
+    JOINTS_IDLE = "_Turn on **Live robot view** to see every joint of G1 here._"
+
+    def _joints_table(self, state: dict, parts: Dict[str, "pin.SE3"], t: np.ndarray, force: bool = False) -> None:
+        """Robot tab → Live joints: all 29 measured joints (deg), IMU, and where the main parts are."""
+        now = time.monotonic()
+        if not force and now - getattr(self, "_joints_md_at", 0.0) < 0.25:      # 4 updates/s is readable
+            return
+        self._joints_md_at = now
+        deg = lambda v: f"{np.degrees(v):+6.1f}"
+        rows = ["| joint (deg) | left | right |", "|---|---:|---:|"]
+        for i, sfx in enumerate(config.ARM_JOINT_SUFFIXES):
+            rows.append(f"| {sfx.replace('_', ' ')} | {deg(state['left'][i])} | {deg(state['right'][i])} |")
+        legs = state.get("legs")
+        if legs:
+            for i, sfx in enumerate(config.LEG_JOINT_SUFFIXES):
+                rows.append(f"| {sfx.replace('_', ' ')} | {deg(legs['left'][i])} | {deg(legs['right'][i])} |")
+        lines = ["\n".join(rows)]
+        if state.get("waist"):
+            w = state["waist"]
+            lines.append(f"**Waist** yaw {deg(w[0])}, roll {deg(w[1])}, pitch {deg(w[2])} deg")
+        if state.get("rpy"):
+            r = state["rpy"]
+            lines.append(f"**Pelvis (IMU)** roll {deg(r[0])}, pitch {deg(r[1])}, yaw {deg(r[2])} deg")
+        prow = ["| part (m, pelvis frame) | x | y | z |", "|---|---:|---:|---:|"]
+        for label, name in (("left hand", "left_rubber_hand"), ("right hand", "right_rubber_hand"),
+                            ("left foot", "left_ankle_roll_link"), ("right foot", "right_ankle_roll_link"),
+                            ("torso", "torso_link"), ("head", "head_link")):
+            p = parts[name].translation
+            prow.append(f"| {label} | {p[0]:+.3f} | {p[1]:+.3f} | {p[2]:+.3f} |")
+        lines.append("\n".join(prow))
+        lines.append(f"Pelvis {t[2] + config.PELVIS_HEIGHT:.2f} m above the floor")
+        self.joints_md.content = "\n\n".join(lines)
 
     def _set_robot_view(self, on: bool):
         self._robot_view = on
         if not on:
+            self.robot_frame.wxyz, self.robot_frame.position = (1.0, 0.0, 0.0, 0.0), (0.0, 0.0, 0.0)
+            self.joints_md.content = self.JOINTS_IDLE
             self._refresh(move_gizmo=True)        # back to the edit pose
 
     def _clear_robot_com_if_idle(self) -> None:

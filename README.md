@@ -50,6 +50,10 @@ The editor can start `player.py` for you; the player still does every check and 
    enabled only after a successful dry run of exactly this sequence and these options; any change needs a new
    dry run, and so does every real run.
 6. **Play on robot** → type **PLAY** in the dialog → Start.
+**Live robot view** (read-only, also while the arm server runs) shows the whole robot at 30 Hz: arms, waist,
+   legs and the pelvis tilt from the IMU (feet kept on the floor; walking and turning are not shown).
+   **Live joints** lists all 29 joint angles, the IMU and where the hands, feet, torso and head are.
+   Centre of mass: grey = standing normally, red = simulated (planned pose during a run), blue = the robot.
 7. **STOP** at any time releases the arms smoothly over 3 s (same as Ctrl+C). If the last browser
    disconnects (Wi-Fi drop, tab closed) or the editor exits, the run is stopped the same way.
 

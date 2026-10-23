@@ -201,7 +201,7 @@ def test_run_streams_state_for_the_live_view(seq):
     p.run(seq, _measured(seq))
     p.release()
     expected = clock.t / player.STATE_PERIOD
-    assert 0.8 * expected < len(got) <= expected + 2          # ~20 Hz
+    assert 0.8 * expected < len(got) <= expected + 2          # ~30 Hz
     assert got[0]["waist"] == [0.01, 0.0, -0.02] and len(got[0]["right"]) == 7
     assert len(got[0]["legs"]["left"]) == 6 and len(got[0]["legs"]["right"]) == 6
     assert got[0]["rpy"] == [0.01, -0.02, 1.5]                # pelvis tilt for the robot's CoM
