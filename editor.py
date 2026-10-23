@@ -24,6 +24,7 @@ from typing import Dict, List, Optional, Tuple
 import numpy as np
 import pinocchio as pin
 
+import balance
 import collision
 import config
 import g1_core as gc
@@ -423,6 +424,19 @@ class Studio:
         sq.save(self.to_sequence(), path)
         return path
 
+    @staticmethod
+    def saved_names() -> List[str]:
+        """Saved sequences in SEQUENCE_DIR, newest first (hidden files such as .robot_run excluded)."""
+        if not os.path.isdir(config.SEQUENCE_DIR):
+            return []
+        files = [f for f in os.listdir(config.SEQUENCE_DIR) if f.endswith(".json") and not f.startswith(".")]
+        files.sort(key=lambda f: os.path.getmtime(os.path.join(config.SEQUENCE_DIR, f)), reverse=True)
+        return [f[:-5] for f in files]
+
+    @staticmethod
+    def exists(name: str) -> bool:
+        return os.path.isfile(os.path.join(config.SEQUENCE_DIR, name + ".json"))
+
     def load(self, name: str) -> None:
         if not SAFE_NAME.match(name or ""):
             raise StepError("file name: letters, digits, - and _ only")
@@ -650,6 +664,8 @@ class EditorApp:
         self._label_lock = threading.Lock()
         self._set_ball_label((0.35, -0.20, 0.05))
         self.gizmo = self.server.scene.add_transform_controls("/target", scale=0.15)
+        self.balance = balance.Balance(self.studio.cc.model, self.studio.cc.geom)
+        self._com_nodes = {}
         self.server.on_client_connect(self._on_client)
         self.server.on_client_disconnect(self._on_client_gone)
         self.robot_log: List[str] = []
@@ -683,6 +699,8 @@ class EditorApp:
         self.status = g.add_markdown("**Status:** ready")             # wraps: long reasons stay readable
         self.stop_btn = g.add_button("STOP robot", color="red", hint="Releases the arms smoothly over 3 s")
         self.reset_grp = g.add_button_group("Reset", ["New sequence", "Arm to home", "View"])
+        self.show_com = g.add_checkbox("Show center of mass", True,
+                                       hint="Red ball = CoM, its floor shadow and the support area under the feet")
         tabs = g.add_tab_group()
 
         # ── Build: where the hand should go ──
@@ -722,7 +740,10 @@ class EditorApp:
 
         # ── Sequence: what the robot will do ──
         with tabs.add_tab("Sequence"):
-            self.step_list = g.add_markdown("_no steps_")
+            self.steps_box = g.add_folder("Steps")
+            with self.steps_box:
+                self.step_list = g.add_markdown("_no steps_")     # total + legend; rows follow
+            self._row_handles = []
             self.play_btn = g.add_button("Play preview")
             with g.add_folder("Selected step"):
                 g.add_markdown("Select here or **click a point in 3D**.")
@@ -743,9 +764,11 @@ class EditorApp:
                 self.pose_btn = g.add_button("Use robot pose")
                 self.home_reset_btn = g.add_button("Reset to standing")
             with g.add_folder("File"):
-                self.file_name = g.add_text("File name", "example_pick")
-                self.save_btn = g.add_button("Save")
-                self.load_btn = g.add_button("Load")
+                self.file_name = g.add_text("Save as", "new_sequence")
+                self.save_btn = g.add_button("Save", hint="Asks before overwriting an existing file")
+                self.file_pick = g.add_dropdown("Saved sequences", self._file_options())
+                self.load_btn = g.add_button("Load selected")
+                self.files_btn = g.add_button("Refresh list")
 
         # ── Robot: play it on G1 ──
         with tabs.add_tab("Robot"):
@@ -800,15 +823,16 @@ class EditorApp:
         self.home_btn.on_click(lambda _: self._guard(lambda: self._set_home(self.q, "editor pose"), None))
         self.home_reset_btn.on_click(lambda _: self._guard(
             lambda: self._set_home(config.HOME, "standing pose (default)"), None))
-        self.save_btn.on_click(lambda _: self._guard(
-            lambda: self._say(f"saved {self.studio.save(self.file_name.value)}"), None))
+        self.save_btn.on_click(lambda ev: self._on_save(ev.client))
         self.load_btn.on_click(lambda _: self._guard(self._on_load, None))
+        self.files_btn.on_click(lambda _: self._refresh_files())
         self.pose_btn.on_click(lambda _: self._on_robot_pose())
         self.take_pose_btn.on_click(lambda _: self._on_take_robot_pose())
         self.dry_btn.on_click(lambda _: self._on_dry_run())
         self.run_btn.on_click(lambda ev: self._on_play_robot(ev.client))
         self.stop_btn.on_click(lambda _: self._on_stop())
         self.reset_grp.on_click(lambda ev: self._on_reset(ev.target.value, ev.client))
+        self.show_com.on_update(lambda _: self._on_show_com())
         for h in (self.speed, self.use_hands, self.ret, self.iface):
             h.on_update(lambda _: self._invalidate_dry())
         self.live_view.on_update(lambda _: self._on_live_view())
@@ -816,6 +840,37 @@ class EditorApp:
     def _lift(self) -> float:
         """Lift height for a pick; 0 = no lift step."""
         return float(self.pick_lift.value) if self.do_lift.value else 0.0
+
+    # ── center of mass ──
+    def _update_com(self, arms, legs=None, waist=None) -> None:
+        """Red CoM ball, its floor shadow, the support area and the margin (display only)."""
+        if getattr(self, "show_com", None) is None or not self.show_com.value:
+            return
+        com, hull, floor_z, m = self.balance.evaluate(arms, legs, waist)
+        sc = self.server.scene
+        z = floor_z + 0.003
+        n = self._com_nodes
+        n["ball"] = sc.add_icosphere("/com/ball", radius=0.025, color=(220, 40, 40), position=com)
+        n["shadow"] = sc.add_icosphere("/com/shadow", radius=0.02, color=(220, 40, 40),
+                                       position=(com[0], com[1], z), scale=(1.0, 1.0, 0.15))
+        n["drop"] = sc.add_line_segments("/com/drop", np.array([[com, [com[0], com[1], z]]]), (220, 40, 40),
+                                         thickness=0.002)
+        poly = np.column_stack([hull, np.full(len(hull), z)])
+        n["support"] = sc.add_line_segments("/com/support", np.stack([poly, np.roll(poly, -1, axis=0)], axis=1),
+                                            (40, 160, 70) if m > 0.02 else (230, 160, 0) if m > 0 else (230, 40, 40),
+                                            thickness=0.004)
+        state = "inside" if m > 0 else "OUTSIDE"
+        n["label"] = sc.add_label("/com/label", f"CoM ({com[0]:+.3f}, {com[1]:+.3f}, {com[2]:+.3f}) · "
+                                                f"{state} feet by {abs(m) * 100:.1f} cm",
+                                  position=com + np.array([0.0, 0.04, 0.0]), font_screen_scale=0.8)
+
+    def _on_show_com(self) -> None:
+        if self.show_com.value:
+            self._refresh()
+        else:
+            for name in ("/com/ball", "/com/shadow", "/com/drop", "/com/support", "/com/label"):
+                self.server.scene.remove_by_name(name)
+            self._com_nodes = {}
 
     # ── reset row ──
     def _on_reset(self, which: str, client):
@@ -992,6 +1047,7 @@ class EditorApp:
                 h.visible = (c == "hit") == bad
         tcp = self.studio.arms[self.side].fk(self.q[self.side])
         self.tcp_marker.position = tcp.translation
+        self._update_com(self.q)
         if move_gizmo:
             self.gizmo.position, self.gizmo.wxyz = tcp.translation, gc.wxyz_of(tcp)
         self._syncing = True
@@ -1045,10 +1101,40 @@ class EditorApp:
                 self.step_sel.value = opts[keep + 1] if keep is not None and keep + 1 < len(opts) else "(none)"
             finally:
                 self._syncing_card = False
-        self.step_list.content = "\n".join(lines) if lines else "_no steps_"
-        if lines:
-            self.step_list.content += (f"\n\nTotal {self.studio.total_time():.1f} s · hand positions = palm "
-                                       "centre, pelvis frame (m): x forward, y left, z up")
+            self._on_step_selected()                 # the card shows the step as it is now
+        self.step_list.content = (f"Total **{self.studio.total_time():.1f} s** · hand positions = palm centre, "
+                                  "pelvis frame (m): x forward, y left, z up") if lines else "_no steps_"
+        self._render_rows(lines)
+
+    def _render_rows(self, lines: List[str]) -> None:
+        """One row per step: its line plus Select / up / down / Merge down / Delete buttons."""
+        g = self.server.gui
+        for h in self._row_handles:
+            h.remove()
+        self._row_handles = []
+        with self.steps_box:
+            for i, line in enumerate(lines):
+                self._row_handles.append(g.add_markdown(line))
+                grp = g.add_button_group(f"#{i + 1}", ["Select", "↑", "↓", "Merge ↓", "Delete"])
+                grp.on_click(lambda ev, i=i: self._on_row(i, ev.target.value))
+                self._row_handles.append(grp)
+
+    def _on_row(self, i: int, action: str):
+        if action == "Select":
+            self._select(i)
+            self._say(f"step {i + 1} selected: edit it in Selected step below")
+        elif action == "↑":
+            self._guard(lambda: self.studio.move(i, -1), f"step {i + 1} moved earlier")
+            self._select(max(i - 1, 0) if self.studio.intents else None)
+        elif action == "↓":
+            self._guard(lambda: self.studio.move(i, 1), f"step {i + 1} moved later")
+            self._select(min(i + 1, len(self.studio.intents) - 1) if self.studio.intents else None)
+        elif action == "Merge ↓":
+            self._guard(lambda: self.studio.merge_with_next(i), f"steps {i + 1} and {i + 2} merged: both arms move together")
+            self._select(i if i < len(self.studio.intents) else None)
+        elif action == "Delete":
+            self._guard(lambda: self.studio.delete(i), f"step {i + 1} deleted")
+            self._select(None)
 
     # ── callbacks ──
     def _on_arm(self):
@@ -1196,12 +1282,53 @@ class EditorApp:
         self._refresh(move_gizmo=True)
         self._say("pick added (4 steps with lift)" if self._lift() > 0 else "pick added (3 steps, no lift)")
 
+    def _file_options(self) -> List[str]:
+        return self.studio.saved_names() or ["(no saved sequences)"]
+
+    def _refresh_files(self, select: Optional[str] = None) -> None:
+        opts = self._file_options()
+        self.file_pick.options = opts
+        self.file_pick.value = select if select in opts else opts[0]
+
+    def _on_save(self, client):
+        name = self.file_name.value.strip()
+        if not SAFE_NAME.match(name):
+            self._say("file name: letters, digits, - and _ only")
+            return
+
+        def do_save():
+            self._guard(lambda: self._say(f"saved {self.studio.save(name)}"), None)
+            self._refresh_files(select=name)
+
+        if not self.studio.exists(name):
+            do_save()
+            return
+        with client.gui.add_modal(f"Overwrite '{name}'?") as modal:
+            client.gui.add_markdown(f"**{name}.json** already exists. Overwrite it with the current sequence "
+                                    f"({len(self.studio.intents)} steps)?")
+            yes = client.gui.add_button("Overwrite", color="red")
+            no = client.gui.add_button("Cancel")
+
+            @yes.on_click
+            def _(_ev):
+                modal.close()
+                do_save()
+
+            @no.on_click
+            def _(_ev):
+                modal.close()
+                self._say("not saved")
+
     def _on_load(self):
-        self.studio.load(self.file_name.value)
-        self.home_md.content = f"Home: **from {self.file_name.value}**"
+        name = self.file_pick.value
+        if not name or name.startswith("("):
+            raise StepError("no saved sequence to load")
+        self.studio.load(name)
+        self.file_name.value = name                  # Save then writes back to the same file (asks first)
+        self.home_md.content = f"Home: **from {name}**"
         self.q, self.hands = self.studio.end_pose()
         self._refresh(move_gizmo=True)
-        self._say(f"loaded {self.file_name.value} ({len(self.studio.intents)} steps)")
+        self._say(f"loaded {name} ({len(self.studio.intents)} steps)")
 
     def _on_play(self):
         if self._playing or not self.studio.intents:
@@ -1265,6 +1392,7 @@ class EditorApp:
             if name in self.urdf_names:
                 q_full[self.urdf_names.index(name)] = v
         self.urdf.update_cfg(q_full)
+        self._update_com({s: state[s] for s in config.SIDES}, state.get("legs"), state.get("waist"))
         for s in config.SIDES:
             arm, data = self.studio.arms[s], self._view_data[s]
             pin.framesForwardKinematics(arm.model, data, np.asarray(state[s], dtype=float))

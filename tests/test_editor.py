@@ -261,3 +261,14 @@ def test_merge_refuses_same_arm_or_mixed(studio):
     with pytest.raises(editor.StepError, match="cannot merge a joint step with a line step"):
         studio.merge_with_next(1)                  # joint + line
     assert len(studio.intents) == 5                # nothing changed
+
+
+def test_saved_names_and_exists(studio):
+    build_example(studio)
+    studio.save("first")
+    import time as _t
+    _t.sleep(0.02)
+    studio.save("second")
+    names = studio.saved_names()
+    assert names[:2] == ["second", "first"]                  # newest first
+    assert studio.exists("first") and not studio.exists("nope")
