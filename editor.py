@@ -681,6 +681,7 @@ class EditorApp:
         self._sig_cache = None                   # (intents list, home dict, json of both)
         self._robot_view = False                 # 3D model shows the real robot (run or live view)
         self._build_gui()
+        self._update_standing_com()
         self._refresh(move_gizmo=True)
 
     @staticmethod
@@ -702,8 +703,9 @@ class EditorApp:
         self.stop_btn = g.add_button("STOP robot", color="red", hint="Releases the arms smoothly over 3 s")
         self.reset_grp = g.add_button_group("Reset", ["New sequence", "Arm to home", "View"])
         self.show_com = g.add_checkbox("Show center of mass", True,
-                                       hint="Red = simulated (editor pose or the planned pose during a run); "
-                                            "blue = the real robot (live view or run)")
+                                       hint="Grey = standing normally (default arms); red = simulated (editor "
+                                            "pose or the planned pose during a run); blue = the real robot "
+                                            "(live view or run)")
         self.com_md = g.add_markdown("")
         tabs = g.add_tab_group()
 
@@ -846,13 +848,15 @@ class EditorApp:
         return float(self.pick_lift.value) if self.do_lift.value else 0.0
 
     # ── center of mass ──
-    COM_STYLE = {"sim": ((220, 40, 40), "simulated CoM", np.array([0.0, 0.04, 0.0])),
+    COM_STYLE = {"stand": ((90, 90, 90), "standing CoM", np.array([0.0, 0.04, 0.05])),
+                 "sim": ((220, 40, 40), "simulated CoM", np.array([0.0, 0.04, 0.0])),
                  "robot": ((40, 110, 230), "robot CoM", np.array([0.0, 0.04, -0.05]))}
 
     def _update_com(self, arms, legs=None, waist=None, rpy=None, which: str = "sim") -> None:
         """CoM ball, its floor shadow (along gravity), the support area and the margin (display only).
 
-        which = "sim": the editor's model (standing legs, waist straight, upright);
+        which = "stand": the reference, G1 standing normally with its default arms (config.HOME);
+        "sim": the editor's model (standing legs, waist straight, upright);
         "robot": the measured arms, legs, waist and IMU tilt.
         """
         if getattr(self, "show_com", None) is None or not self.show_com.value:
@@ -883,8 +887,9 @@ class EditorApp:
             sc.add_line_segments(f"{base}/drop", np.array([[com, shadow]]), color, thickness=0.002)
             edge = color if which == "robot" else (
                 (40, 160, 70) if m > 0.02 else (230, 160, 0) if m > 0 else (230, 40, 40))
-            sc.add_line_segments(f"{base}/support", np.stack([poly, np.roll(poly, -1, axis=0)], axis=1), edge,
-                                 thickness=0.004 if which == "sim" else 0.002)
+            if which != "stand":                 # same feet as the simulated pose
+                sc.add_line_segments(f"{base}/support", np.stack([poly, np.roll(poly, -1, axis=0)], axis=1),
+                                     edge, thickness=0.004 if which == "sim" else 0.002)
             text = f"{title} ({com[0]:+.3f}, {com[1]:+.3f}, {com[2]:+.3f}) · {self._margin_words(m)}"
             if which == "robot" and "sim" in self._com_info:
                 text += f" · {np.linalg.norm(com - self._com_info['sim'][0]) * 100:.1f} cm from simulated"
@@ -901,18 +906,25 @@ class EditorApp:
         if not force and now - self._com_md_at < 0.2:
             return
         self._com_md_at = now
-        lines = []
-        for which in ("sim", "robot"):
-            if which in self._com_info:
-                com, m = self._com_info[which]
-                dot = "🔴" if which == "sim" else "🔵"
-                lines.append(f"{dot} **{self.COM_STYLE[which][1]}** ({com[0]:+.3f}, {com[1]:+.3f}, {com[2]:+.3f}), "
-                             f"{self._margin_words(m)}")
-        if len(lines) == 2:
-            d = self._com_info["robot"][0] - self._com_info["sim"][0]
-            lines.append(f"difference {np.linalg.norm(d) * 100:.1f} cm (x {d[0] * 100:+.1f}, y {d[1] * 100:+.1f}, "
-                         f"z {d[2] * 100:+.1f} cm)")
+        lines, info = [], self._com_info
+        for which, dot in (("stand", "⚪"), ("sim", "🔴"), ("robot", "🔵")):
+            if which not in info:
+                continue
+            com, m = info[which]
+            line = (f"{dot} **{self.COM_STYLE[which][1]}** ({com[0]:+.3f}, {com[1]:+.3f}, {com[2]:+.3f}), "
+                    f"{self._margin_words(m)}")
+            if which != "stand" and "stand" in info:
+                line += f" · {np.linalg.norm(com - info['stand'][0]) * 100:.1f} cm from standing"
+            lines.append(line)
+        if "robot" in info and "sim" in info:
+            d = info["robot"][0] - info["sim"][0]
+            lines.append(f"robot − simulated: {np.linalg.norm(d) * 100:.1f} cm (x {d[0] * 100:+.1f}, "
+                         f"y {d[1] * 100:+.1f}, z {d[2] * 100:+.1f} cm)")
         self.com_md.content = "  \n".join(lines)
+
+    def _update_standing_com(self) -> None:
+        """Reference: G1 standing normally, default arms; it never moves."""
+        self._update_com({s: config.HOME[s] for s in config.SIDES}, which="stand")
 
     def _clear_com(self, which: str) -> None:
         self.server.scene.remove_by_name(f"/com/{which}")
@@ -922,9 +934,10 @@ class EditorApp:
 
     def _on_show_com(self) -> None:
         if self.show_com.value:
+            self._update_standing_com()
             self._refresh()
         else:
-            for which in ("sim", "robot"):
+            for which in ("stand", "sim", "robot"):
                 self._clear_com(which)
 
     # ── reset row ──
