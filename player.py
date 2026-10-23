@@ -100,13 +100,19 @@ class RobotIO:
 STATE_PERIOD = 0.05     # s between STATE lines for the editor's live view (~20 Hz)
 
 
-def state_dict(io, arms) -> dict:
+def state_dict(io, arms, cmd=None) -> dict:
+    """Measured arms (+ waist, legs, IMU roll/pitch/yaw) and, while playing, the commanded arms."""
     d = {s: [round(float(v), 4) for v in arms[s]] for s in config.SIDES}
+    if cmd is not None:
+        d["cmd"] = {s: [round(float(v), 4) for v in cmd[s]] for s in config.SIDES}
     if hasattr(io, "waist") and getattr(io, "_state", None) is not None:
         d["waist"] = [round(float(v), 4) for v in io.waist()]
         ms = io._state.motor_state                     # legs, for the editor's live 3D view only
         d["legs"] = {"left": [round(float(ms[i].q), 4) for i in range(0, 6)],
                      "right": [round(float(ms[i].q), 4) for i in range(6, 12)]}
+        imu = getattr(io._state, "imu_state", None)
+        if imu is not None:
+            d["rpy"] = [round(float(v), 4) for v in imu.rpy]   # pelvis tilt, for the robot's CoM
     return d
 
 
@@ -179,7 +185,7 @@ class Player:
             raise Abort(f"rt/lowstate stopped for more than {config.LOWSTATE_TIMEOUT} s")
         if self.state_out is not None and self.now() - self._last_state_out >= STATE_PERIOD:
             self._last_state_out = self.now()
-            self.state_out(state_dict(self.io, st[1]))
+            self.state_out(state_dict(self.io, st[1], q))
         if check and weight >= 1.0 and self.last_cmd is not None:
             err = max(np.max(np.abs(st[1][s] - self.last_cmd[s])) for s in config.SIDES)
             if err > config.MAX_TRACKING_ERR:

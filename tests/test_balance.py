@@ -34,3 +34,12 @@ def test_margin_sign():
     sq = np.array([[0, 0], [1, 0], [1, 1], [0, 1]], dtype=float)
     assert abs(balance.margin([0.5, 0.5], sq) - 0.5) < 1e-9
     assert balance.margin([1.5, 0.5], sq) < 0
+
+
+def test_tilt_moves_the_margin(bal):
+    """Leaning forward (IMU pitch > 0) moves the CoM's floor point forward along gravity."""
+    up = bal.evaluate_tilted(HOME)
+    lean = bal.evaluate_tilted(HOME, rpy=(0.0, 0.05, 0.0))
+    assert abs(up["margin"] - bal.evaluate(HOME)[3]) < 1e-9
+    assert lean["shadow"][0] > up["shadow"][0] and lean["margin"] != up["margin"]
+    assert lean["poly"].shape[1] == 3

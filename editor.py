@@ -665,7 +665,9 @@ class EditorApp:
         self._set_ball_label((0.35, -0.20, 0.05))
         self.gizmo = self.server.scene.add_transform_controls("/target", scale=0.15)
         self.balance = balance.Balance(self.studio.cc.model, self.studio.cc.geom)
-        self._com_nodes = {}
+        self._com_info = {}                      # "sim" / "robot" -> (com, margin) of the last drawing
+        self._com_nodes = {}                     # "sim" / "robot" -> ball + shadow handles, last redraw
+        self._com_md_at = 0.0
         self.server.on_client_connect(self._on_client)
         self.server.on_client_disconnect(self._on_client_gone)
         self.robot_log: List[str] = []
@@ -700,7 +702,9 @@ class EditorApp:
         self.stop_btn = g.add_button("STOP robot", color="red", hint="Releases the arms smoothly over 3 s")
         self.reset_grp = g.add_button_group("Reset", ["New sequence", "Arm to home", "View"])
         self.show_com = g.add_checkbox("Show center of mass", True,
-                                       hint="Red ball = CoM, its floor shadow and the support area under the feet")
+                                       hint="Red = simulated (editor pose or the planned pose during a run); "
+                                            "blue = the real robot (live view or run)")
+        self.com_md = g.add_markdown("")
         tabs = g.add_tab_group()
 
         # ── Build: where the hand should go ──
@@ -842,35 +846,86 @@ class EditorApp:
         return float(self.pick_lift.value) if self.do_lift.value else 0.0
 
     # ── center of mass ──
-    def _update_com(self, arms, legs=None, waist=None) -> None:
-        """Red CoM ball, its floor shadow, the support area and the margin (display only)."""
+    COM_STYLE = {"sim": ((220, 40, 40), "simulated CoM", np.array([0.0, 0.04, 0.0])),
+                 "robot": ((40, 110, 230), "robot CoM", np.array([0.0, 0.04, -0.05]))}
+
+    def _update_com(self, arms, legs=None, waist=None, rpy=None, which: str = "sim") -> None:
+        """CoM ball, its floor shadow (along gravity), the support area and the margin (display only).
+
+        which = "sim": the editor's model (standing legs, waist straight, upright);
+        "robot": the measured arms, legs, waist and IMU tilt.
+        """
         if getattr(self, "show_com", None) is None or not self.show_com.value:
             return
-        com, hull, floor_z, m = self.balance.evaluate(arms, legs, waist)
-        sc = self.server.scene
-        z = floor_z + 0.003
-        n = self._com_nodes
-        n["ball"] = sc.add_icosphere("/com/ball", radius=0.025, color=(220, 40, 40), position=com)
-        n["shadow"] = sc.add_icosphere("/com/shadow", radius=0.02, color=(220, 40, 40),
-                                       position=(com[0], com[1], z), scale=(1.0, 1.0, 0.15))
-        n["drop"] = sc.add_line_segments("/com/drop", np.array([[com, [com[0], com[1], z]]]), (220, 40, 40),
-                                         thickness=0.002)
-        poly = np.column_stack([hull, np.full(len(hull), z)])
-        n["support"] = sc.add_line_segments("/com/support", np.stack([poly, np.roll(poly, -1, axis=0)], axis=1),
-                                            (40, 160, 70) if m > 0.02 else (230, 160, 0) if m > 0 else (230, 40, 40),
-                                            thickness=0.004)
-        state = "inside" if m > 0 else "OUTSIDE"
-        n["label"] = sc.add_label("/com/label", f"CoM ({com[0]:+.3f}, {com[1]:+.3f}, {com[2]:+.3f}) · "
-                                                f"{state} feet by {abs(m) * 100:.1f} cm",
-                                  position=com + np.array([0.0, 0.04, 0.0]), font_screen_scale=0.8)
+        r = self.balance.evaluate_tilted(arms, legs, waist, rpy)
+        com, m = r["com"], r["margin"]
+        color, title, offset = self.COM_STYLE[which]
+        sc, base = self.server.scene, f"/com/{which}"
+        lift = np.array([0.0, 0.0, 0.003])
+        shadow = r["shadow"] + lift
+        # The robot streams at 20 Hz: re-creating nodes that fast never lets the browser draw them, so the
+        # balls move in place every frame and the rest is redrawn only when it moved > 5 mm (max 2 Hz).
+        n = self._com_nodes.get(which)
+        if n is None:
+            n = self._com_nodes[which] = {
+                "ball": sc.add_icosphere(f"{base}/ball", radius=0.025, color=color, position=com),
+                "shadow": sc.add_icosphere(f"{base}/shadow", radius=0.02, color=color, position=shadow,
+                                           scale=(1.0, 1.0, 0.15)),
+                "drawn": None, "at": 0.0}
+        n["ball"].position, n["shadow"].position = com, shadow
+        self._com_info[which] = (com, m)
+        poly = r["poly"] + lift
+        now, drawn = time.monotonic(), n["drawn"]
+        if drawn is None or (now - n["at"] >= 0.5 and (
+                np.linalg.norm(com - drawn[0]) > 0.005 or len(poly) != len(drawn[1])
+                or np.max(np.abs(poly - drawn[1])) > 0.005 or (m > 0) != (drawn[2] > 0))):
+            n["drawn"], n["at"] = (com, poly, m), now
+            sc.add_line_segments(f"{base}/drop", np.array([[com, shadow]]), color, thickness=0.002)
+            edge = color if which == "robot" else (
+                (40, 160, 70) if m > 0.02 else (230, 160, 0) if m > 0 else (230, 40, 40))
+            sc.add_line_segments(f"{base}/support", np.stack([poly, np.roll(poly, -1, axis=0)], axis=1), edge,
+                                 thickness=0.004 if which == "sim" else 0.002)
+            text = f"{title} ({com[0]:+.3f}, {com[1]:+.3f}, {com[2]:+.3f}) · {self._margin_words(m)}"
+            if which == "robot" and "sim" in self._com_info:
+                text += f" · {np.linalg.norm(com - self._com_info['sim'][0]) * 100:.1f} cm from simulated"
+            sc.add_label(f"{base}/label", text, position=com + offset, font_screen_scale=0.8)
+        self._com_summary()
+
+    @staticmethod
+    def _margin_words(m: float) -> str:
+        return f"{'inside' if m > 0 else 'OUTSIDE'} feet by {abs(m) * 100:.1f} cm"
+
+    def _com_summary(self, force: bool = False) -> None:
+        """One line per CoM under the checkbox (at most 5 updates/s: the robot streams at 20 Hz)."""
+        now = time.monotonic()
+        if not force and now - self._com_md_at < 0.2:
+            return
+        self._com_md_at = now
+        lines = []
+        for which in ("sim", "robot"):
+            if which in self._com_info:
+                com, m = self._com_info[which]
+                dot = "🔴" if which == "sim" else "🔵"
+                lines.append(f"{dot} **{self.COM_STYLE[which][1]}** ({com[0]:+.3f}, {com[1]:+.3f}, {com[2]:+.3f}), "
+                             f"{self._margin_words(m)}")
+        if len(lines) == 2:
+            d = self._com_info["robot"][0] - self._com_info["sim"][0]
+            lines.append(f"difference {np.linalg.norm(d) * 100:.1f} cm (x {d[0] * 100:+.1f}, y {d[1] * 100:+.1f}, "
+                         f"z {d[2] * 100:+.1f} cm)")
+        self.com_md.content = "  \n".join(lines)
+
+    def _clear_com(self, which: str) -> None:
+        self.server.scene.remove_by_name(f"/com/{which}")
+        self._com_info.pop(which, None)
+        self._com_nodes.pop(which, None)
+        self._com_summary(force=True)
 
     def _on_show_com(self) -> None:
         if self.show_com.value:
             self._refresh()
         else:
-            for name in ("/com/ball", "/com/shadow", "/com/drop", "/com/support", "/com/label"):
-                self.server.scene.remove_by_name(name)
-            self._com_nodes = {}
+            for which in ("sim", "robot"):
+                self._clear_com(which)
 
     # ── reset row ──
     def _on_reset(self, which: str, client):
@@ -1027,6 +1082,8 @@ class EditorApp:
     def _refresh(self, move_gizmo: bool = False):
         """Model, capsules, markers, sliders and collision tint from self.q."""
         if self._robot_view:
+            if self.runner.mode != "play":
+                self._update_com(self.q)         # live view: the simulated CoM is the editor pose
             return                               # the model shows the real robot right now
         q_full = np.zeros(len(self.urdf_names))
         self._legs_into(q_full)
@@ -1048,6 +1105,7 @@ class EditorApp:
         tcp = self.studio.arms[self.side].fk(self.q[self.side])
         self.tcp_marker.position = tcp.translation
         self._update_com(self.q)
+        self._clear_robot_com_if_idle()
         if move_gizmo:
             self.gizmo.position, self.gizmo.wxyz = tcp.translation, gc.wxyz_of(tcp)
         self._syncing = True
@@ -1392,7 +1450,10 @@ class EditorApp:
             if name in self.urdf_names:
                 q_full[self.urdf_names.index(name)] = v
         self.urdf.update_cfg(q_full)
-        self._update_com({s: state[s] for s in config.SIDES}, state.get("legs"), state.get("waist"))
+        if "cmd" in state:                       # playing: the simulated CoM is the planned pose right now
+            self._update_com(state["cmd"])
+        self._update_com({s: state[s] for s in config.SIDES}, state.get("legs"), state.get("waist"),
+                         state.get("rpy"), which="robot")
         for s in config.SIDES:
             arm, data = self.studio.arms[s], self._view_data[s]
             pin.framesForwardKinematics(arm.model, data, np.asarray(state[s], dtype=float))
@@ -1406,6 +1467,11 @@ class EditorApp:
         self._robot_view = on
         if not on:
             self._refresh(move_gizmo=True)        # back to the edit pose
+
+    def _clear_robot_com_if_idle(self) -> None:
+        """The robot's CoM is only shown while its pose streams in (live view or a run)."""
+        if not self._robot_view and "robot" in self._com_info:
+            self._clear_com("robot")
 
     def _on_live_view(self):
         if self.live_view.value:

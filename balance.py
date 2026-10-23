@@ -71,13 +71,27 @@ class Balance:
         return q
 
     def evaluate(self, arms, legs=None, waist=None) -> Tuple[np.ndarray, np.ndarray, float, float]:
-        """(CoM xyz, support hull (k, 2), floor z, margin m) for a pose, pelvis frame."""
+        """(CoM xyz, support hull (k, 2), floor z, margin m) for a pose, pelvis frame, pelvis upright."""
+        r = self.evaluate_tilted(arms, legs, waist)
+        return r["com"], r["hull"], r["floor_z"], r["margin"]
+
+    def evaluate_tilted(self, arms, legs=None, waist=None, rpy=None) -> dict:
+        """CoM and support for a pose with the pelvis tilted by the IMU roll/pitch (yaw ignored).
+
+        The margin is measured along gravity. Returned points are in the pelvis frame, so they draw on
+        the upright model: com, shadow (the CoM's floor point along gravity), poly (k, 3 support outline);
+        plus hull (k, 2) and floor_z in the gravity-aligned frame, and margin (m, + inside).
+        """
         q = self.q_full(arms, legs, waist)
         with self._lock:
             com = pin.centerOfMass(self.model, self.data, q).copy()
             pin.updateGeometryPlacements(self.model, self.data, self.geom, self.gdata, q)
             corners = np.array([self.gdata.oMg[i].translation for i in self._soles])
+        rot = pin.rpy.rpyToMatrix(float(rpy[0]), float(rpy[1]), 0.0) if rpy is not None else np.eye(3)
+        com_w, corners_w = rot @ com, corners @ rot.T             # gravity-aligned, pelvis at the origin
         radius = float(getattr(self.geom.geometryObjects[self._soles[0]].geometry, "radius", 0.0))
-        floor_z = float(corners[:, 2].min() - radius)
-        hull = _hull(corners[:, :2])
-        return com, hull, floor_z, margin(com[:2], hull)
+        floor_z = float(corners_w[:, 2].min() - radius)
+        hull = _hull(corners_w[:, :2])
+        return {"com": com, "hull": hull, "floor_z": floor_z, "margin": margin(com_w[:2], hull),
+                "shadow": rot.T @ np.array([com_w[0], com_w[1], floor_z]),
+                "poly": np.column_stack([hull, np.full(len(hull), floor_z)]) @ rot}
