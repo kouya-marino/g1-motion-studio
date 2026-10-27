@@ -12,6 +12,7 @@ import threading
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from pathlib import Path
 from typing import Callable, Optional
+from urllib.parse import urlsplit
 
 log = logging.getLogger(__name__)
 
@@ -19,6 +20,23 @@ PAGE = Path(__file__).parent / "web" / "timeline.html"
 _CORS = {"Access-Control-Allow-Origin": "*",
          "Access-Control-Allow-Methods": "GET,POST,OPTIONS",
          "Access-Control-Allow-Headers": "Content-Type"}
+
+
+MAX_BODY = 64 * 1024                # bytes; a timeline edit is well under 1 KiB
+
+
+def origin_ok(origin: Optional[str], host: Optional[str]) -> bool:
+    """Only the editor's own page may talk to us: no Origin (not a browser page) or "null", or an
+    Origin whose hostname is the one this request was sent to. The page is a srcdoc iframe of the
+    editor (origin http://<host>:8080) calling http://<host>:<port>, so the hostnames match."""
+    if origin is None or origin.strip() == "null":
+        return True
+    try:
+        o = urlsplit(origin.strip()).hostname
+        h = urlsplit("//" + (host or "").strip()).hostname
+    except ValueError:
+        return False
+    return bool(o) and o == h
 
 
 class _Server(ThreadingHTTPServer):
@@ -60,11 +78,24 @@ class TimelineServer:
             def do_OPTIONS(self):
                 self._send(204)
 
+            def _origin_ok(self):
+                return origin_ok(self.headers.get("Origin"), self.headers.get("Host"))
+
             def do_POST(self):
                 if self.path != "/edit":
                     return self._send(404)
+                if not self._origin_ok():
+                    return self._send(403)
                 try:
                     n = int(self.headers.get("Content-Length", 0))
+                except ValueError:
+                    return self._send(400)
+                if n < 0:
+                    return self._send(400)
+                if n > MAX_BODY:
+                    self.close_connection = True         # the body is not read
+                    return self._send(413)
+                try:
                     body = json.loads(self.rfile.read(n).decode("utf-8"))
                     if not isinstance(body, dict):
                         raise ValueError("body must be an object")
@@ -76,6 +107,8 @@ class TimelineServer:
             def do_GET(self):
                 if self.path != "/events":
                     return self._send(404)
+                if not self._origin_ok():
+                    return self._send(403)
                 self.send_response(200)
                 for k, v in _CORS.items():
                     self.send_header(k, v)

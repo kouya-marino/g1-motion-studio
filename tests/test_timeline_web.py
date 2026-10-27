@@ -130,3 +130,35 @@ def test_iframe_html_embeds_page_and_port(srv):
     assert h.startswith("<iframe") and "srcdoc=" in h and "height:150px" in h
     assert "{{PORT}}" not in h and str(srv.port) in h
     assert "<script>" not in h and "&lt;script&gt;" in h
+
+
+def _req(s, method, path, body=b"", headers=None):
+    c = http.client.HTTPConnection("127.0.0.1", s.port, timeout=3)
+    c.request(method, path, body, headers or {})
+    r = c.getresponse()
+    if r.getheader("Content-Type") != "text/event-stream":
+        r.read()
+    status = r.status
+    c.close()
+    return status
+
+
+def test_origin_check(srv):
+    body = json.dumps({"op": "select", "id": "a1"})
+    ct = {"Content-Type": "application/json"}
+    # the real page: srcdoc iframe of the editor at http://<host>:8080, Host <host>:<port>
+    assert _req(srv, "POST", "/edit", body, dict(ct, Origin="http://127.0.0.1:8080")) == 204
+    assert _req(srv, "POST", "/edit", body, dict(ct, Origin="null")) == 204
+    for bad in ("http://evil.example", "http://127.0.0.2:8080", "garbage"):
+        assert _req(srv, "POST", "/edit", body, dict(ct, Origin=bad)) == 403
+        assert _req(srv, "GET", "/events", headers={"Origin": bad}) == 403
+    time.sleep(0.2)
+    assert srv.got == [{"op": "select", "id": "a1"}] * 2
+
+
+def test_content_length_capped(srv):
+    for n, code in (("-1", 400), ("abc", 400), (str(64 * 1024 + 1), 413)):
+        assert _req(srv, "POST", "/edit", b"{}", {"Content-Type": "application/json",
+                                                   "Content-Length": n}) == code
+    time.sleep(0.1)
+    assert srv.got == []
