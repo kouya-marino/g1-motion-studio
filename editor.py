@@ -60,6 +60,43 @@ def _samples(t: float) -> int:
     return int(round(float(t) * config.TRAJ_RATE))
 
 
+LANE_SLIDER_MIN_RANGE = 1e-6    # s; viser turns min_range 0 into its step, so handles could not meet
+
+
+def lane_slider_edits(old, new, blocks) -> List[Tuple[str, float, float]]:
+    """A lane's multi-slider handles moved from `old` to `new` -> the edits [(block id, start,
+    duration)] to apply. Handles are each block's start and end, blocks in time order.
+
+    New values are snapped onto the grid first (viser keeps a handle pushed against its neighbour at
+    neighbour -/+ min_range). One handle at a time, else StepError. A handle that ends up past its
+    neighbour handle is ignored. Back-to-back blocks share an edge (end of one == start of the next):
+    there the handle the slider picked only ever changes its own block: a shared end can only move
+    left (its block ends earlier), a shared start only right (its block starts later); the other
+    block is never shortened or moved. The lane changed meanwhile (other handle count) -> no edits."""
+    old = [float(v) for v in old]
+    new = [tlm.snap(v) for v in new]
+    if len(old) != len(new) or len(old) != 2 * len(blocks):
+        return []
+    moved = [j for j in range(len(old)) if abs(new[j] - old[j]) > 1e-6]
+    if not moved:
+        return []
+    if len(moved) > 1:
+        raise StepError("move one handle at a time")
+    j = moved[0]
+    v = new[j]
+    if j > 0 and v < old[j - 1] - 1e-6:            # past the previous handle
+        return []
+    if j + 1 < len(old) and v > old[j + 1] + 1e-6:  # past the next handle
+        return []
+    b = blocks[j // 2]
+    start, end = float(b.start), float(b.start) + float(b.duration)
+    if j % 2 == 0:
+        start = v
+    else:
+        end = v
+    return [(b.id, start, round(end - start, 6))]
+
+
 class Studio:
     """Sequence building without a GUI: the two-lane timeline (right, left), checks, pick helper,
     undo/redo, load/save. Every edit is all or nothing: on failure StepError says why and `tl` is
@@ -73,6 +110,7 @@ class Studio:
         self.tl: tlm.Timeline = tlm.build(tlm.Timeline(config.HOME), self.arms, self.cc)
         self._undo: List[tlm.Timeline] = []
         self._redo: List[tlm.Timeline] = []
+        self.load_warning: Optional[str] = None     # set by the last load (a damaged timeline)
 
     @property
     def home(self) -> Dict[str, np.ndarray]:
@@ -150,6 +188,14 @@ class Studio:
         return fallback, False
 
     # ── adding ──
+    def next_move_name(self, prefix: str = "move") -> str:
+        """prefix1, prefix2, ...: the first one no block in either lane is called."""
+        taken = {b.name for b in self.tl.blocks()}
+        k = 1
+        while f"{prefix}{k}" in taken:
+            k += 1
+        return f"{prefix}{k}"
+
     @staticmethod
     def _duration(duration: float) -> float:
         d = tlm.snap(duration)
@@ -293,7 +339,7 @@ class Studio:
         sides = ["right", "left"] if obj[1] <= 0 else ["left", "right"]
         if arm in config.SIDES:
             sides = [arm]                                  # the user chose the arm
-        base = tlm.Timeline(self.tl.home) if replace else self.tl
+        base = self.tl.emptied() if replace else self.tl
         reasons = {}
         for side in sides:
             for approach in APPROACH_DIRS:
@@ -383,11 +429,13 @@ class Studio:
 
     def clear(self) -> None:
         """New sequence: no blocks (home is kept). Undoable."""
-        self._commit(tlm.Timeline(self.tl.home))
+        self._commit(self.tl.emptied())
 
-    def set_home(self, q) -> None:
+    def set_home(self, q, label: str = "editor pose") -> None:
+        """New home; `label` says how it was set (shown in the GUI, follows undo/redo)."""
         new = self.tl.copy()
         new.home = _copy_q(q)
+        new.home_label = label
         self._commit(new)
 
     # ── files ──
@@ -404,6 +452,7 @@ class Studio:
         os.makedirs(config.SEQUENCE_DIR, exist_ok=True)
         path = os.path.join(config.SEQUENCE_DIR, name + ".json")
         sq.save(self.to_sequence(), path)
+        self.tl.source = name                   # origin only, not an edit: no rebuild, no undo entry
         return path
 
     @staticmethod
@@ -431,17 +480,34 @@ class Studio:
         except FileNotFoundError:
             raise StepError(f"no saved sequence '{name}'")
 
-    def load(self, name: str) -> None:
+    def load(self, name: str) -> Optional[str]:
         """Open a saved sequence (its timeline, or for old files the steps back to back). Undoable;
-        clears redo. On any failure nothing changes."""
+        clears redo. On any failure nothing changes.
+
+        A stored timeline that cannot be read or built (a damaged file) is replaced by the file's
+        steps, which is exactly what the player would play; the returned warning says so (else None)."""
         if not SAFE_NAME.match(name or ""):
             raise StepError("file name: letters, digits, - and _ only")
         seq = sq.validate_sequence(os.path.join(config.SEQUENCE_DIR, name + ".json"))
+        damaged = (KeyError, TypeError, ValueError, AttributeError)    # StepError is a ValueError
+        warning = None
+        built = None
         if "timeline" in seq:
-            tl = tlm.from_json(seq["timeline"], {s: np.array(seq["home"][s], dtype=float) for s in config.SIDES})
-        else:
-            tl = tlm.from_steps(seq)
-        self._commit(tl)
+            try:
+                home = {s: np.array(seq["home"][s], dtype=float) for s in config.SIDES}
+                built = tlm.build(tlm.from_json(seq["timeline"], home), self.arms, self.cc)
+            except damaged as e:
+                warning = (f"{name}: its timeline is damaged ({e}); opened its saved steps instead "
+                           "(exactly what the robot would play)")
+        if built is None:
+            try:
+                built = tlm.build(tlm.from_steps(seq), self.arms, self.cc)
+            except damaged as e:
+                raise StepError(f"{name}: timeline is damaged ({e})")
+        built.source, built.home_label = name, f"from {name}"
+        self._push(built)
+        self.load_warning = warning
+        return warning
 
 
 # ── Robot: player.py as a separate process ───────────────────────────────────────────────────────
@@ -572,6 +638,7 @@ class RobotRunner:
 
 class EditorApp:
     BLUE, RED = (90, 160, 230), (230, 60, 60)
+    STEP_NAME_DEFAULT = "move"
 
     def __init__(self, host: str = config.EDITOR_HOST, port: int = config.EDITOR_PORT):
         import viser
@@ -704,7 +771,8 @@ class EditorApp:
                 self.hand_sliders = {s: g.add_slider(f"{s} hand (1 open, 0 closed)", 0.0, 1.0, 0.05, 1.0)
                                      for s in config.SIDES}
             with g.add_folder("Add move"):
-                self.step_name = g.add_text("Name", "move")
+                self.step_name = g.add_text("Name", self.STEP_NAME_DEFAULT,
+                                            hint="Left at 'move': numbered move1, move2, ...")
                 self.step_arms = g.add_dropdown("Arms", ["right", "left", "both"],
                                                 hint="A block at the end of the arm's lane; both: one block per "
                                                      "lane, starting together. The other arm holds.")
@@ -1044,13 +1112,25 @@ class EditorApp:
             self._say(str(e))
 
     def _on_undo(self):
+        source = self.studio.tl.source
         self._say("undone" if self.studio.undo() else "nothing to undo")
+        self._show_origin(source)
 
     def _on_redo(self):
+        source = self.studio.tl.source
         self._say("redone" if self.studio.redo() else "nothing to redo")
+        self._show_origin(source)
+
+    def _show_origin(self, old_source: Optional[str]) -> None:
+        """Home label and (when the file it came from changed, e.g. a load undone) "Save as" name
+        from the current state."""
+        tl = self.studio.tl
+        self.home_md.content = f"Home: **{tl.home_label}**"
+        if tl.source != old_source:
+            self.file_name.value = tl.source or "new_sequence"
 
     def _set_home(self, q, label: str):
-        self.studio.set_home(q)
+        self.studio.set_home(q, label)
         self.home_md.content = f"Home: **{label}**"
         self._say(f"home = {label}")
 
@@ -1177,9 +1257,12 @@ class EditorApp:
                     raise StepError(f"unknown timeline edit {op!r}")
             except StepError as e:
                 self._say(str(e))
-            except (KeyError, TypeError, ValueError) as e:
+            except (KeyError, TypeError, ValueError, ArithmeticError) as e:   # e.g. start: Infinity
                 self._say(f"bad timeline edit: {e!r}")
-            self._changed()
+            except Exception as e:               # never leave the page without a fresh state
+                self._say(f"timeline edit failed: {e!r}")
+            finally:
+                self._changed()
 
     def _lane_values(self, side: str) -> tuple:
         return tuple(v for b in sorted(self.studio.tl.lanes[side], key=lambda b: b.i0)
@@ -1201,7 +1284,8 @@ class EditorApp:
                     if not vals:
                         continue
                     sl = self.server.gui.add_multi_slider(f"{s.capitalize()} lane", 0.0, round(total + 2.0, 3),
-                                                          config.TIMELINE_GRID, vals, min_range=0)
+                                                          config.TIMELINE_GRID, vals,
+                                                          min_range=LANE_SLIDER_MIN_RANGE)
                     sl.on_update(lambda ev, s=s: self._on_lane_slider(ev, s))
                     self._lane_sliders[s] = sl
         else:
@@ -1233,27 +1317,12 @@ class EditorApp:
                     self._say("preview is playing")
                     break
                 lane = sorted(self.studio.tl.lanes[side], key=lambda b: b.i0)
-                cur = self._lane_values(side)
-                if len(vals) != len(cur):        # the lane changed meanwhile
-                    continue
-                moved = [j for j in range(len(cur)) if abs(vals[j] - cur[j]) > 1e-6]
-                if not moved:
-                    continue
-                if len(moved) > 1:
-                    self._say("move one handle at a time")
-                    continue
-                j = moved[0]
-                b = lane[j // 2]
-                start, end = b.start, b.start + b.duration
-                if j % 2 == 0:
-                    start = vals[j]
-                else:
-                    end = vals[j]
                 try:
-                    self.studio.set_times(b.id, start, end - start)
-                    self.sel = b.id
-                    b = self.studio.tl.find(b.id)
-                    self._say(f"'{b.name}' ({b.side}): {self._span(b)}")
+                    for bid, start, dur in lane_slider_edits(self._lane_values(side), vals, lane):
+                        self.studio.set_times(bid, start, dur)
+                        self.sel = bid
+                        b = self.studio.tl.find(bid)
+                        self._say(f"'{b.name}' ({b.side}): {self._span(b)}")
                 except StepError as e:
                     self._say(str(e))
             self._changed()
@@ -1347,7 +1416,9 @@ class EditorApp:
         arm = self.step_arms.value
         sides = arms_of(arm)
         kind = "joint" if self.step_kind.value.startswith("joint") else "line"
-        name = self.step_name.value.strip() or f"move{len(self.studio.tl.blocks()) + 1}"
+        name = self.step_name.value.strip()
+        if name in ("", self.STEP_NAME_DEFAULT):     # left at its default: move1, move2, ...
+            name = self.studio.next_move_name(self.STEP_NAME_DEFAULT)
         q_end = {s: np.array(self.q[s], dtype=float) for s in sides}
         targets = {s: pin.SE3(self.studio.arms[s].fk(self.q[s])) for s in sides}
         ids = self.studio.add_move(arm, kind, name, float(self.step_dur.value), dict(self.hands),
@@ -1491,12 +1562,13 @@ class EditorApp:
         name = self.file_pick.value
         if not name or name.startswith("("):
             raise StepError("no saved sequence to load")
-        self.studio.load(name)
+        warning = self.studio.load(name)
         blocks = self.studio.tl.blocks()
         self.sel = blocks[0].id if blocks else None
         self.file_name.value = name                  # Save then writes back to the same file (asks first)
-        self.home_md.content = f"Home: **from {name}**"
-        self._say(f"loaded {name} ({len(blocks)} blocks, {self.studio.total_time():.1f} s)")
+        self.home_md.content = f"Home: **{self.studio.tl.home_label}**"
+        msg = f"loaded {name} ({len(blocks)} blocks, {self.studio.total_time():.1f} s)"
+        self._say(f"{msg}. Warning: {warning}" if warning else msg)
 
     def _on_delete_saved(self, client):
         """File → Delete selected: asks, then removes sequences/NAME.json (what is open stays open)."""
@@ -1518,6 +1590,8 @@ class EditorApp:
                         self._say(f"deleted {name}")
                     except StepError as e:
                         self._say(str(e))
+                    except OSError as e:
+                        self._say(f"could not delete {name}: {e.strerror or e}")
                     self._refresh_files()
 
             @no.on_click

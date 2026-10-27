@@ -178,3 +178,21 @@ def test_old_line_and_one_arm_steps_migrate(arms, cc):
         old = np.concatenate([sq.step_arrays(x)[s][(1 if k else 0):] for k, x in enumerate(seq["steps"])])
         assert np.max(np.abs(q[s] - old)) < 1e-3
     assert h["left"][-1] == pytest.approx(0.0)
+
+
+def test_off_grid_block_times_refused(arms, cc):
+    """A damaged file (times between samples) is refused with the block's name, never a numpy error."""
+    with pytest.raises(StepError, match="'odd'"):
+        tlm.build(make(blk("right", "odd", 0.03, 0.51, REACH["right"])), arms, cc)
+    with pytest.raises(StepError, match="'odd2'"):
+        tlm.build(make(blk("left", "odd2", 0.0, 1.011, REACH["left"])), arms, cc)
+    # float noise on whole samples is fine
+    tlm.build(make(blk("right", "ok", 0.1 + 0.2, 0.7 + 0.1, REACH["right"])), arms, cc)
+
+
+def test_copy_and_emptied_keep_origin():
+    tl = make(blk("right", "a", 0.0, 1.0, REACH["right"]))
+    tl.source, tl.home_label = "pick1", "from pick1"
+    for other in (tl.copy(), tl.emptied()):
+        assert (other.source, other.home_label) == ("pick1", "from pick1")
+    assert tl.emptied().blocks() == [] and tl.blocks() != []

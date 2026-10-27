@@ -61,10 +61,21 @@ def _idx(t: float) -> int:
     return int(round(float(t) * RATE))
 
 
+def _whole_samples(t: float) -> bool:
+    x = float(t) * RATE
+    return math.isfinite(x) and abs(x - round(x)) <= 1e-6
+
+
+HOME_DEFAULT_LABEL = "standing pose (default)"
+
+
 class Timeline:
     def __init__(self, home: Dict[str, np.ndarray], lanes: Optional[Dict[str, List[Block]]] = None):
         self.home = {s: np.array(home[s], dtype=float) for s in config.SIDES}
         self.lanes: Dict[str, List[Block]] = {s: list((lanes or {}).get(s, [])) for s in config.SIDES}
+        # where this state came from, for the GUI after undo/redo (carried along by copy/emptied)
+        self.source: Optional[str] = None           # sequence file it was loaded from / saved to
+        self.home_label: str = HOME_DEFAULT_LABEL   # how home was set
 
     def blocks(self) -> List[Block]:
         """All blocks, by start then side."""
@@ -84,13 +95,20 @@ class Timeline:
 
     def copy(self) -> "Timeline":
         """Deep copy; built `traj` arrays are shared (they are never modified in place)."""
-        out = Timeline(self.home)
+        out = self.emptied()
         for s in config.SIDES:
             for b in self.lanes[s]:
                 nb = copy.copy(b)
                 nb.end_q = np.array(b.end_q, dtype=float)
                 nb.target = None if b.target is None else pin.SE3(b.target)
                 out.lanes[s].append(nb)
+        return out
+
+
+    def emptied(self) -> "Timeline":
+        """Same home and origin, no blocks."""
+        out = Timeline(self.home)
+        out.source, out.home_label = self.source, self.home_label
         return out
 
 
@@ -110,6 +128,11 @@ def build(tl: Timeline, arms, checker) -> Timeline:
     """A built copy of `tl` (every block's `traj` filled, line blocks' `end_q` set), or StepError."""
     out = tl.copy()
     for s in config.SIDES:
+        for b in out.lanes[s]:
+            for what, t in (("start", b.start), ("duration", b.duration)):
+                if not _whole_samples(t):
+                    raise StepError(f"'{b.name}': {what} {t:g} s is not a whole sample (1/{RATE} s); "
+                                    "the timeline is damaged")
         lane = sorted(out.lanes[s], key=lambda b: b.i0)
         out.lanes[s] = lane
         prev_q, prev_b = out.home[s], None

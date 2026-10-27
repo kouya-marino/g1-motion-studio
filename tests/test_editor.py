@@ -430,3 +430,174 @@ def test_delete_saved(studio):
             editor.Studio.delete_saved(bad)
     with pytest.raises(editor.StepError):
         editor.Studio.delete_saved("tmp_del")               # already gone
+
+
+# ── damaged files ──
+
+def _save_raw(seq, name):
+    path = os.path.join(config.SEQUENCE_DIR, name + ".json")
+    with open(path, "w") as f:
+        json.dump(seq, f)
+    return path
+
+
+@pytest.mark.parametrize("damage", ["off_grid", "missing_field", "bad_type"])
+def test_load_damaged_timeline_falls_back_to_steps(studio, damage):
+    build_example(studio)
+    seq = studio.to_sequence()
+    blk0 = seq["timeline"]["lanes"]["right"][0]
+    if damage == "off_grid":
+        blk0["start"], blk0["duration"] = 0.03, 0.51
+    elif damage == "missing_field":
+        del blk0["name"]
+    else:
+        blk0["end_q"] = "x"
+    _save_raw(seq, "damaged")
+    other = editor.Studio(studio.arms, studio.cc)
+    warn = other.load("damaged")
+    assert "damaged" in warn and "steps" in warn
+    assert other.total_time() == pytest.approx(studio.total_time())
+    q_a, _ = studio.pose_at(studio.total_time())
+    q_b, _ = other.pose_at(other.total_time())
+    assert np.max(np.abs(q_a["right"] - q_b["right"])) < 1e-3
+    assert other.load("damaged") == warn
+
+
+def test_load_good_file_has_no_warning(studio):
+    build_example(studio)
+    studio.save("good")
+    assert editor.Studio(studio.arms, studio.cc).load("good") is None
+
+
+def test_load_damaged_beyond_repair(studio, monkeypatch):
+    build_example(studio)
+    seq = studio.to_sequence()
+    seq["timeline"]["lanes"]["right"][0]["start"] = 0.03
+    _save_raw(seq, "broken")
+
+    def boom(_seq):
+        raise KeyError("steps")
+    monkeypatch.setattr(tlm, "from_steps", boom)
+    other = editor.Studio(studio.arms, studio.cc)
+    before = snapshot(other)
+    with pytest.raises(editor.StepError, match="broken: timeline is damaged"):
+        other.load("broken")
+    assert snapshot(other) == before
+
+
+# ── names and origin of a state ──
+
+def test_next_move_name_unique_across_lanes(studio):
+    assert studio.next_move_name() == "move1"
+    studio.add_move("right", "joint", studio.next_move_name(), 1.0, OPEN, q_end=RAISE)
+    studio.add_move("left", "joint", studio.next_move_name(), 1.0, OPEN, q_end=REACH)
+    assert names(studio, "right") == ["move1"] and names(studio, "left") == ["move2"]
+    assert studio.next_move_name() == "move3"
+
+
+def test_origin_follows_undo(studio):
+    assert studio.tl.source is None and "standing" in studio.tl.home_label
+    build_example(studio)
+    studio.save("orig")
+    assert studio.tl.source == "orig"
+    other = editor.Studio(studio.arms, studio.cc)
+    other.set_home(REACH, "editor pose")
+    assert other.tl.home_label == "editor pose"
+    other.load("orig")
+    assert (other.tl.source, other.tl.home_label) == ("orig", "from orig")
+    last = other.tl.lanes["right"][-1]
+    other.set_times(last.id, last.start + 0.5, last.duration)
+    other.clear()
+    assert (other.tl.source, other.tl.home_label) == ("orig", "from orig")   # New sequence keeps them
+    for _ in range(3):
+        other.undo()
+    assert (other.tl.source, other.tl.home_label) == (None, "editor pose")
+    other.redo()
+    assert other.tl.source == "orig"
+
+
+# ── lane sliders: handle values -> block edits ──
+
+def _lane(*spans):
+    from types import SimpleNamespace
+    return [SimpleNamespace(id=f"b{i}", name=f"m{i}", start=s, duration=d) for i, (s, d) in enumerate(spans)]
+
+
+def _handles(lane):
+    return tuple(v for b in lane for v in (b.start, round(b.start + b.duration, 6)))
+
+
+def test_lane_slider_single_edge_move():
+    lane = _lane((0.0, 1.0), (2.0, 1.0))
+    old = _handles(lane)
+    assert editor.lane_slider_edits(old, old, lane) == []
+    assert editor.lane_slider_edits(old, (0.0, 1.5, 2.0, 3.0), lane) == [("b0", 0.0, 1.5)]
+    assert editor.lane_slider_edits(old, (0.0, 1.0, 1.6, 3.0), lane) == [("b1", 1.6, pytest.approx(1.4))]
+    assert editor.lane_slider_edits(old, (0.0, 1.0, 2.0, 3.4), lane) == [("b1", 2.0, pytest.approx(1.4))]
+    with pytest.raises(editor.StepError, match="one handle"):
+        editor.lane_slider_edits(old, (0.1, 1.5, 2.0, 3.0), lane)
+    assert editor.lane_slider_edits(old, (0.0, 1.0), lane) == []          # the lane changed meanwhile
+
+
+def test_lane_slider_back_to_back_never_shortens_the_other_block():
+    lane = _lane((0.0, 1.0), (1.0, 1.0))
+    old = _handles(lane)
+    # viser clamps a handle pushed into its neighbour to neighbour -/+ min_range: no edit at all
+    assert editor.lane_slider_edits(old, (0.0, 1.0 - 1e-6, 1.0, 2.0), lane) == []
+    assert editor.lane_slider_edits(old, (0.0, 1.0, 1.0 + 1e-6, 2.0), lane) == []
+    # a handle pushed past its neighbour (clamp) or by a hair is ignored, never applied
+    assert editor.lane_slider_edits(old, (0.0, 1.2, 1.0, 2.0), lane) == []
+    assert editor.lane_slider_edits(old, (0.0, 1.0, 0.8, 2.0), lane) == []
+    # a shared end dragged left: only its own block ends earlier (the next one is untouched)
+    assert editor.lane_slider_edits(old, (0.0, 0.6, 1.0, 2.0), lane) == [("b0", 0.0, pytest.approx(0.6))]
+    # a shared start dragged right: only the second block starts later
+    assert editor.lane_slider_edits(old, (0.0, 1.0, 1.3, 2.0), lane) == [("b1", 1.3, pytest.approx(0.7))]
+
+
+# ── timeline page edits (EditorApp handler without the GUI) ──
+
+def _bare_app(studio):
+    import threading
+    app = editor.EditorApp.__new__(editor.EditorApp)       # no viser: only what the handler uses
+    app.studio, app.lock, app._playing, app.sel = studio, threading.RLock(), False, None
+    app.said, app.changed = [], 0
+    app._say = app.said.append
+
+    def changed(keep_edit=False):
+        app.changed += 1
+    app._changed = changed
+    return app
+
+
+@pytest.mark.parametrize("body", [
+    {"op": "set_times", "start": float("inf"), "duration": 1.0},   # JSON Infinity -> OverflowError
+    {"op": "set_times", "start": float("nan"), "duration": 1.0},
+    {"op": "set_times", "start": "x", "duration": 1.0},
+    {"op": "set_times"},
+    {"op": "nope"},
+])
+def test_timeline_edit_bad_body_always_republishes(studio, body):
+    (b,) = studio.add_move("right", "joint", "reach", 1.5, OPEN, q_end=REACH)
+    app = _bare_app(studio)
+    before = snapshot(studio)
+    app._on_timeline_edit(dict(body, id=b))
+    assert app.changed == 1 and app.said and snapshot(studio) == before
+
+
+def test_timeline_edit_unexpected_error_still_republishes(studio, monkeypatch):
+    (b,) = studio.add_move("right", "joint", "reach", 1.5, OPEN, q_end=REACH)
+    app = _bare_app(studio)
+
+    def boom(*a):
+        raise RuntimeError("kaputt")
+    monkeypatch.setattr(studio, "set_times", boom)
+    app._on_timeline_edit({"op": "set_times", "id": b, "start": 0.5, "duration": 1.0})
+    assert app.changed == 1 and "kaputt" in app.said[-1]
+
+
+def test_timeline_edit_set_times_applies(studio):
+    (b,) = studio.add_move("right", "joint", "reach", 1.5, OPEN, q_end=REACH)
+    app = _bare_app(studio)
+    app._on_timeline_edit({"op": "set_times", "id": b, "start": 0.5, "duration": 2.0})
+    assert app.changed == 1 and app.sel == b
+    assert (studio.tl.find(b).start, studio.tl.find(b).duration) == (pytest.approx(0.5), pytest.approx(2.0))
