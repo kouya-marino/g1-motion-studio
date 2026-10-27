@@ -29,13 +29,10 @@ import collision
 import config
 import g1_core as gc
 import sequence as sq
+from timeline import StepError
 
 SAFE_NAME = re.compile(r"^[A-Za-z0-9_\-]{1,64}$")
 APPROACH_DIRS = ("front", "above", "side")
-
-
-class StepError(ValueError):
-    """A step cannot be built; the message is shown to the user as is."""
 
 
 @dataclass

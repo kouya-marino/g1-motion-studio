@@ -99,3 +99,9 @@ ARM_SERVER_UNIT = "g1-armserver"       # must be stopped while the player runs (
 EDITOR_HOST = "0.0.0.0"
 EDITOR_PORT = 8080
 SEQUENCE_DIR = os.path.join(HERE, "sequences")
+
+# ── Timeline (two lanes, one per arm) ─────────────────────────────────────────────────────────
+TIMELINE_GRID = 0.1                    # s, new edits snap to this (5 samples at TRAJ_RATE 50)
+TIMELINE_MIN_DURATION = 0.2            # s, shortest block
+UNDO_DEPTH = 20                        # timeline edits kept for undo
+TIMELINE_PORT = 8083                   # timeline web view (iframe in the editor panel)
