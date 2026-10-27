@@ -6,11 +6,12 @@ robot: it only writes sequences/*.json, which player.py replays.
     python editor.py            # then open http://<robot>:8080
 
 `Studio` holds the sequence logic (no GUI, unit-tested); `EditorApp` is the viser front end.
-Each step keeps its *intent* (end pose, or arm + target for a line step, duration, hands) and the
-dense trajectories are rebuilt from the intents, so reordering or editing never breaks continuity.
+A sequence is edited as a two-lane timeline (timeline.py: right and left arm blocks that may overlap);
+every edit rebuilds and re-checks the whole timeline, and it is compiled to the unchanged step format
+on save (the timeline itself is stored alongside, under `timeline`).
 """
-import copy
 import json
+import math
 import os
 import re
 import signal
@@ -18,7 +19,6 @@ import subprocess
 import sys
 import threading
 import time
-from dataclasses import dataclass, field
 from typing import Dict, List, Optional, Tuple
 
 import numpy as np
@@ -29,25 +29,15 @@ import collision
 import config
 import g1_core as gc
 import sequence as sq
+import timeline as tlm
 from timeline import StepError
 
 SAFE_NAME = re.compile(r"^[A-Za-z0-9_\-]{1,64}$")
 APPROACH_DIRS = ("front", "above", "side")
 
 
-@dataclass
-class Intent:
-    name: str
-    kind: str                                   # "joint" or "line"
-    duration: float
-    end: Dict[str, np.ndarray]                  # joint step: end pose (used for the arms that move)
-    hand_end: Dict[str, float]
-    arm: Optional[str] = None                   # arms that move: "left", "right" or "both" (None = both)
-    target: Optional[object] = None             # line step: pin.SE3 (one arm) or {side: pin.SE3} (both)
-    built: dict = field(default_factory=dict)   # sequence.make_step() output
-
-
 ARM_CHOICES = ("both", "right", "left")
+HOLD_TOL = 1e-4                                 # rad: a joint block whose end equals this "holds" it
 
 
 def arms_of(arm: Optional[str]) -> List[str]:
@@ -55,31 +45,94 @@ def arms_of(arm: Optional[str]) -> List[str]:
     return list(config.SIDES) if arm in (None, "both") else [arm]
 
 
-def targets_of(it: "Intent") -> Dict[str, pin.SE3]:
-    """Line-step targets as {side: SE3}."""
-    return dict(it.target) if isinstance(it.target, dict) else {it.arm: it.target}
-
-
 def _copy_q(q):
     return {s: np.array(q[s], dtype=float) for s in config.SIDES}
 
 
+def _grid_up(t: float) -> float:
+    """Round a duration UP onto the TIMELINE_GRID (a retimed pick is never faster than asked)."""
+    g = config.TIMELINE_GRID
+    return round(math.ceil(float(t) / g - 1e-9) * g, 6)
+
+
+def _samples(t: float) -> int:
+    return int(round(float(t) * config.TRAJ_RATE))
+
+
 class Studio:
-    """Sequence building without a GUI: steps, checks, pick helper, load/save."""
+    """Sequence building without a GUI: the two-lane timeline (right, left), checks, pick helper,
+    undo/redo, load/save. Every edit is all or nothing: on failure StepError says why and `tl` is
+    unchanged. `tl` is always built (trajectories filled)."""
+
+    PICK_TIME_SCALES = (1.0, 1.5, 2.0)
 
     def __init__(self, arms: Optional[gc.G1Arms] = None, checker=None):
         self.arms = arms or gc.G1Arms()
         self.cc = checker or collision.CollisionChecker()
-        self.home = {s: np.array(config.HOME[s], dtype=float) for s in config.SIDES}
-        self.intents: List[Intent] = []
+        self.tl: tlm.Timeline = tlm.build(tlm.Timeline(config.HOME), self.arms, self.cc)
+        self._undo: List[tlm.Timeline] = []
+        self._redo: List[tlm.Timeline] = []
+
+    @property
+    def home(self) -> Dict[str, np.ndarray]:
+        return self.tl.home
+
+    # ── edit plumbing: build, then remember the old state ──
+    def _push(self, built: tlm.Timeline) -> None:
+        """Make an already built timeline current (old one onto the undo stack, redo cleared)."""
+        self._undo.append(self.tl)
+        del self._undo[:-config.UNDO_DEPTH]
+        self._redo.clear()
+        self.tl = built
+
+    def _commit(self, new: tlm.Timeline) -> None:
+        self._push(tlm.build(new, self.arms, self.cc))      # raises before anything changes
+
+    def undo(self) -> bool:
+        if not self._undo:
+            return False
+        self._redo.append(self.tl)
+        self.tl = self._undo.pop()
+        return True
+
+    def redo(self) -> bool:
+        if not self._redo:
+            return False
+        self._undo.append(self.tl)
+        self.tl = self._redo.pop()
+        return True
 
     # ── poses ──
-    def end_pose(self, upto: Optional[int] = None):
-        steps = self.intents if upto is None else self.intents[:upto]
-        if not steps:
-            return _copy_q(self.home), {s: 1.0 for s in config.SIDES}
-        last = steps[-1].built
-        return ({s: np.array(last["traj"][s][-1]) for s in config.SIDES}, dict(last["hand_end"]))
+    def lane_end_pose(self, side: str, tl: Optional[tlm.Timeline] = None) -> Tuple[np.ndarray, float]:
+        """Arm angles and hand (1 open, 0 closed) where a built lane ends (home and open if empty)."""
+        tl = self.tl if tl is None else tl
+        if not tl.lanes[side]:
+            return np.array(tl.home[side]), 1.0
+        last = max(tl.lanes[side], key=lambda b: b.i0)
+        return np.array(last.traj[-1]), float(last.hand_end)
+
+    @staticmethod
+    def _q_before(tl: tlm.Timeline, b: tlm.Block) -> np.ndarray:
+        """Where a built lane has the arm when block b starts."""
+        prev = [o for o in tl.lanes[b.side] if o.i0 < b.i0]
+        return np.array(max(prev, key=lambda o: o.i0).traj[-1]) if prev else np.array(tl.home[b.side])
+
+    def pose_at(self, t: float) -> Tuple[Dict[str, np.ndarray], Dict[str, float]]:
+        return tlm.pose_at(self.tl, t)
+
+    def total_time(self) -> float:
+        return self.tl.total_time()
+
+    def point_pose(self, block_id: str) -> pin.SE3:
+        """Hand (TCP) pose at the end of a block."""
+        b = self.tl.find(block_id)
+        return self.arms[b.side].fk(np.array(b.traj[-1]))
+
+    def hand_path(self, side: str, every: int = 5) -> np.ndarray:
+        """TCP positions over the whole timeline (every n-th sample), shape (k, 3)."""
+        q, _ = tlm.sample(self.tl)
+        qs = list(q[side][::every]) + [q[side][-1]]
+        return np.array([self.arms[side].fk(np.array(x)).translation.copy() for x in qs])
 
     def solve_anywhere(self, side: str, target: pin.SE3, q_hint) -> Tuple[np.ndarray, bool]:
         """IK from the hint, then from the rest pose and a few spread starts; prefers collision-free."""
@@ -95,104 +148,43 @@ class Studio:
                 fallback = q
         return fallback, False
 
-    # ── building ──
-    def _build(self, it: Intent, start: Dict[str, np.ndarray], hand_start: Dict[str, float]) -> dict:
-        n = gc.n_samples(it.duration)
-        moving = arms_of(it.arm)
-        if it.kind == "joint":
-            # arms that do not move in this step hold wherever the previous step left them
-            traj = {s: gc.joint_traj(start[s], it.end[s] if s in moving else start[s], n) for s in config.SIDES}
-        else:
-            traj = {s: np.tile(start[s], (n, 1)) for s in config.SIDES}
-            for s, tg in targets_of(it).items():
-                line = gc.line_traj(self.arms[s], start[s], tg, n)
-                if line is None:
-                    raise StepError(f"'{it.name}': the {s} hand's straight line cannot be followed "
-                                    "(out of reach or an arm flip); add an intermediate step")
-                traj[s] = line
-        v = max(gc.max_speed(traj[s], it.duration) for s in config.SIDES)
-        if v > config.MAX_JOINT_SPEED:
-            raise StepError(f"'{it.name}': too fast ({v:.1f} rad/s, limit {config.MAX_JOINT_SPEED}); "
-                            "make it longer")
-        hit, frac = self.cc.check_traj(traj)
-        if hit:
-            raise StepError(f"'{it.name}': collision at {frac:.0%} of step: {hit}")
-        target = None
-        if it.kind == "line":
-            tg = {s: {"pos": t.translation.tolist(), "wxyz": gc.wxyz_of(t)} for s, t in targets_of(it).items()}
-            target = tg if it.arm == "both" else tg[it.arm]
-        step = sq.make_step(it.name, it.kind, it.duration, traj, hand_start, it.hand_end,
-                            arm=it.arm, target=target)
-        if it.kind == "line":
-            it.end = {s: np.array(traj[s][-1]) for s in config.SIDES}
-        return step
+    # ── adding ──
+    @staticmethod
+    def _duration(duration: float) -> float:
+        d = tlm.snap(duration)
+        if _samples(d) < _samples(config.TIMELINE_MIN_DURATION):
+            raise StepError(f"a block lasts at least {config.TIMELINE_MIN_DURATION:g} s")
+        return d
 
-    def rebuild(self, intents: List[Intent]) -> List[Intent]:
-        """Build every step from home; raises StepError (nothing changed) on the first failure."""
-        out = []
-        q, hands = _copy_q(self.home), {s: 1.0 for s in config.SIDES}
-        for it in intents:
-            it = copy.copy(it)
-            it.built = self._build(it, q, hands)
-            q = {s: np.array(it.built["traj"][s][-1]) for s in config.SIDES}
-            hands = dict(it.hand_end)
-            out.append(it)
-        return out
-
-    def _commit(self, intents: List[Intent]) -> None:
-        self.intents = self.rebuild(intents)
-
-    def add_joint_step(self, name: str, q_end, hands_end, duration: float, arm: str = "both") -> None:
-        """Joint step to q_end for the chosen arm(s); the other arm holds."""
-        self._commit(self.intents + [Intent(name, "joint", duration, _copy_q(q_end), dict(hands_end), arm)])
-
-    def add_line_step(self, name: str, arm: str, target, hands_end, duration: float) -> None:
-        """Straight hand path(s): arm "left"/"right" with an SE3, or "both" with {side: SE3}."""
-        if arm == "both" and not (isinstance(target, dict) and set(target) == set(config.SIDES)):
-            raise StepError("a two-hand line step needs a target for each hand")
-        q_prev, _ = self.end_pose()
-        self._commit(self.intents + [Intent(name, "line", duration, q_prev, dict(hands_end), arm, target)])
-
-    def merge_with_next(self, index: int) -> None:
-        """Join step `index` and the next one into ONE step where both arms move at once.
-
-        Only for two steps of the same kind that move different arms (e.g. right, then left).
-        Duration = the longer one; each hand's end state comes from the step that moved that arm.
-        All or nothing (the merged motion is rebuilt and re-checked)."""
-        if not 0 <= index < len(self.intents) - 1:
-            raise StepError("select a step that has a next step to merge with")
-        a, b = self.intents[index], self.intents[index + 1]
-        if a.kind != b.kind:
-            raise StepError(f"cannot merge a {a.kind} step with a {b.kind} step")
-        arms_a, arms_b = set(arms_of(a.arm)), set(arms_of(b.arm))
-        if arms_a & arms_b:
-            raise StepError(f"'{a.name}' and '{b.name}' both move the {'/'.join(sorted(arms_a & arms_b))} "
-                            "arm; only steps of different arms can be merged")
-        hand_end = {s: (a if s in arms_a else b).hand_end[s] for s in config.SIDES}
-        name = f"{a.name} + {b.name}"
-        dur = max(a.duration, b.duration)
-        if a.kind == "joint":
-            end = {s: np.array((a if s in arms_a else b).end[s]) for s in config.SIDES}
-            merged = Intent(name, "joint", dur, end, hand_end, "both")
-        else:
-            targets = dict(targets_of(a), **targets_of(b))
-            merged = Intent(name, "line", dur, _copy_q(a.end), hand_end, "both", targets)
-        self._commit(self.intents[:index] + [merged] + self.intents[index + 2:])
-
-    def set_arm(self, index: int, arm: str) -> None:
-        """Which arm(s) a JOINT step moves (the others hold); line steps keep their arms."""
-        if not 0 <= index < len(self.intents):
-            raise StepError("no such step")
+    def add_move(self, arm: str, kind: str, name: str, duration: float, hands_end: Dict[str, float],
+                 q_end: Optional[Dict[str, np.ndarray]] = None,
+                 targets: Optional[Dict[str, pin.SE3]] = None) -> List[str]:
+        """A block in the lane of each moving arm, appended at the lane's end; with "both" both blocks
+        start at the later lane end, so they run together. joint: `q_end` {side: angles};
+        line: `targets` {side: SE3}. Returns the new block ids."""
         if arm not in ARM_CHOICES:
             raise StepError(f"arm must be one of {ARM_CHOICES}")
-        if self.intents[index].kind != "joint":
-            raise StepError("a line step's arms are fixed by its targets; re-add it to change them")
-        new = list(self.intents)
-        new[index] = copy.copy(new[index])
-        new[index].arm = arm
+        if kind not in ("joint", "line"):
+            raise StepError("motion must be 'joint' or 'line'")
+        sides = arms_of(arm)
+        given = q_end if kind == "joint" else targets
+        if given is None or any(given.get(s) is None for s in sides):
+            what = "joint target" if kind == "joint" else "hand target"
+            raise StepError(f"a {kind} move needs a {what} for the {' and '.join(sides)} arm")
+        dur = self._duration(duration)
+        new = self.tl.copy()
+        start = max(new.lane_end(s) for s in sides)
+        ids = []
+        for s in sides:
+            if kind == "joint":
+                end_q, target = np.array(q_end[s], dtype=float), None
+            else:
+                end_q, target = self.lane_end_pose(s)[0], pin.SE3(targets[s])  # end_q set by build
+            b = tlm.Block(tlm.new_id(), s, name, kind, start, dur, float(hands_end[s]), end_q, target)
+            new.lanes[s].append(b)
+            ids.append(b.id)
         self._commit(new)
-
-    PICK_TIME_SCALES = (1.0, 1.5, 2.0)
+        return ids
 
     @staticmethod
     def _approach_offset(arm: str, approach: str, dist: float) -> np.ndarray:
@@ -203,45 +195,54 @@ class Studio:
             return np.array([0.0, 0.0, dist])
         return np.array([0.0, -dist if arm == "right" else dist, 0.0])
 
-    def add_pick(self, arm: str, obj_xyz, rotation: np.ndarray, approach: str = "front",
-                 approach_dist: float = 0.10, lift: float = 0.08) -> None:
-        """Pre-grasp (joint 1.5 s, hand opens), approach (line 2.0 s), grasp (1.0 s, hand closes),
-        lift (line 1.0 s; left out when lift <= 0). Hand orientation = `rotation`. All or nothing."""
+    def _pick(self, base: tlm.Timeline, arm: str, obj_xyz, rotation: np.ndarray, approach: str,
+              approach_dist: float, lift: float) -> Tuple[tlm.Timeline, List[str]]:
+        """Built copy of `base` with the pick blocks appended to `arm`'s lane (nothing committed)."""
         if approach not in APPROACH_DIRS:
             raise StepError(f"approach must be one of {APPROACH_DIRS}")
         obj = np.asarray(obj_xyz, dtype=float)
         offset = self._approach_offset(arm, approach, approach_dist)
-        q_prev, hands_prev = self.end_pose()
-        pre = pin.SE3(rotation, obj + offset)
-        q_pre_arm, ok = self.solve_anywhere(arm, pre, q_prev[arm])
+        q_prev, _ = self.lane_end_pose(arm, base)
+        q_pre, ok = self.solve_anywhere(arm, pin.SE3(rotation, obj + offset), q_prev)
         if not ok:
             raise StepError("pick: the pre-grasp pose is out of reach")
-        q_pre = _copy_q(q_prev)
-        q_pre[arm] = q_pre_arm
-        opened = dict(hands_prev, **{arm: 1.0})
-        closed = dict(hands_prev, **{arm: 0.0})
+        t0 = base.lane_end(arm)
         # Near the edge of the workspace the default timing can exceed MAX_JOINT_SPEED: take more time
-        # (1.5x, then 2x) before refusing. Only the timing changes, never the path.
+        # (1.5x, then 2x; rounded up onto the grid) before refusing. Only the timing changes.
         for k, scale in enumerate(self.PICK_TIME_SCALES):
-            new = [
-                Intent("pre-grasp", "joint", 1.5 * scale, q_pre, opened, arm),
-                Intent("approach", "line", 2.0 * scale, q_pre, opened, arm, pin.SE3(rotation, obj)),
-                Intent("grasp", "joint", 1.0, None, closed, arm),       # end filled after approach
-            ]
-            if lift > 0:
-                new.append(Intent("lift", "line", 1.0 * scale, None, closed, arm,
-                                  pin.SE3(rotation, obj + [0.0, 0.0, lift])))
+            new = base.copy()
+            t = t0
+
+            def add(name, kind, dur, hand, end_q, target=None):
+                nonlocal t
+                b = tlm.Block(tlm.new_id(), arm, name, kind, t, dur, hand, np.array(end_q), target)
+                new.lanes[arm].append(b)
+                t = round(t + dur, 6)
+                return b
+            add("pre-grasp", "joint", _grid_up(1.5 * scale), 1.0, q_pre)
+            appr = add("approach", "line", _grid_up(2.0 * scale), 1.0, q_pre, pin.SE3(rotation, obj))
             try:
-                # grasp holds the approach's end pose: build in two passes
-                built = self.rebuild(self.intents + new[:2])
-                new[2].end = {s: np.array(built[-1].built["traj"][s][-1]) for s in config.SIDES}
-                if len(new) > 3:
-                    new[3].end = _copy_q(new[2].end)
-                self._commit(self.intents + new)
-                return
+                # grasp holds where the approach ends: build in two passes
+                q_grasp = tlm.build(new, self.arms, self.cc).find(appr.id).end_q
+                add("grasp", "joint", 1.0, 0.0, q_grasp)
+                if lift > 0:
+                    add("lift", "line", _grid_up(1.0 * scale), 0.0, q_grasp,
+                        pin.SE3(rotation, obj + [0.0, 0.0, lift]))
+                built = tlm.build(new, self.arms, self.cc)
+                return built, [b.id for b in new.lanes[arm][len(base.lanes[arm]):]]
             except StepError as e:
                 if "too fast" not in str(e) or k == len(self.PICK_TIME_SCALES) - 1:
                     raise
+        raise AssertionError("unreachable")
+
+    def add_pick(self, arm: str, obj_xyz, rotation: np.ndarray, approach: str = "front",
+                 approach_dist: float = 0.10, lift: float = 0.08) -> List[str]:
+        """Pre-grasp (joint 1.5 s, hand opens), approach (line 2.0 s), grasp (1.0 s, hand closes),
+        lift (line 1.0 s; left out when lift <= 0), back to back at the end of `arm`'s lane.
+        Hand orientation = `rotation`. All or nothing. Returns the new block ids."""
+        built, ids = self._pick(self.tl, arm, obj_xyz, rotation, approach, approach_dist, lift)
+        self._push(built)
+        return ids
 
     def hand_rotation(self, side: str, approach: str) -> np.ndarray:
         """Hand orientation for an approach direction: the hand (wrist +x) points along the motion.
@@ -269,149 +270,132 @@ class Studio:
                 out.append((tilt, roll, tilted @ pin.utils.rotate("x", np.radians(roll))))
         return out
 
-    def _quick_reach(self, side: str, rotation: np.ndarray, obj: np.ndarray, offset: np.ndarray) -> bool:
-        """Cheap pre-check: pre-grasp and grasp poses solvable from the last pose or the rest pose."""
+    def _quick_reach(self, side: str, rotation: np.ndarray, obj: np.ndarray, offset: np.ndarray,
+                     tl: tlm.Timeline) -> bool:
+        """Cheap pre-check: pre-grasp and grasp poses solvable from the lane's end or the rest pose."""
         arm = self.arms[side]
-        q_prev, _ = self.end_pose()
-        for start in (q_prev[side], arm.q_rest):
+        q_prev, _ = self.lane_end_pose(side, tl)
+        for start in (q_prev, arm.q_rest):
             q_pre, ok = arm.solve(pin.SE3(rotation, obj + offset), start)
             if ok and arm.solve(pin.SE3(rotation, obj), q_pre)[1]:
                 return True
         return False
 
     def plan_pick(self, obj_xyz, approach_dist: float = 0.10, lift: float = 0.08,
-                  replace: bool = False, arm: str = "auto") -> Tuple[str, str]:
+                  replace: bool = False, arm: str = "auto") -> Tuple[str, str, List[str]]:
         """Pick the object at obj_xyz automatically: the arm on the object's side first, then the
         other; approaches front, above, side; for each, hand orientations from orientation_variants().
-        The first candidate that is reachable, collision-free and within the speed limit wins.
-        Returns (arm, description); nothing changes if none works."""
+        The first candidate that is reachable, collision-free and within the speed limit wins; its
+        blocks go to the end of that arm's lane (`replace`: both lanes are cleared first).
+        Returns (arm, description, new block ids); nothing changes if none works."""
         obj = np.asarray(obj_xyz, dtype=float)
         sides = ["right", "left"] if obj[1] <= 0 else ["left", "right"]
         if arm in config.SIDES:
             sides = [arm]                                  # the user chose the arm
-        saved_intents = list(self.intents)
-        if replace:
-            self.intents = []
+        base = tlm.Timeline(self.tl.home) if replace else self.tl
         reasons = {}
         for side in sides:
             for approach in APPROACH_DIRS:
                 offset = self._approach_offset(side, approach, approach_dist)
                 for tilt, roll, rot in self.orientation_variants(side, approach):
-                    if not self._quick_reach(side, rot, obj, offset):
+                    if not self._quick_reach(side, rot, obj, offset, base):
                         reasons.setdefault("out of reach", f"{side}/{approach}")
                         continue
                     try:
-                        self.add_pick(side, obj, rot, approach, approach_dist, lift)
-                        extra = "".join([f", tilted {tilt} deg" if tilt else "", f", rolled {roll} deg" if roll else ""])
-                        return side, f"{approach}{extra}"
+                        built, ids = self._pick(base, side, obj, rot, approach, approach_dist, lift)
                     except StepError as e:
                         reasons.setdefault(str(e).split(":")[0], str(e))
-        self.intents = saved_intents
+                        continue
+                    self._push(built)
+                    extra = "".join([f", tilted {tilt} deg" if tilt else "", f", rolled {roll} deg" if roll else ""])
+                    return side, f"{approach}{extra}", ids
         why = "; ".join(list(reasons.values())[:3])
         raise StepError(f"no arm/approach can pick at ({obj[0]:.2f}, {obj[1]:.2f}, {obj[2]:.2f}): {why}")
 
-    def point_pose(self, index: int, side: str) -> pin.SE3:
-        """Hand (TCP) pose at the end of step `index` for one arm."""
-        return self.arms[side].fk(np.array(self.intents[index].built["traj"][side][-1]))
-
-    def move_point(self, index: int, side: str, target: pin.SE3) -> None:
-        """Move the end point of step `index` (one arm) to `target` and rebuild everything.
-
-        Line step of that arm: new target. Joint step: that arm's end pose re-solved by IK. Following
-        joint steps that only HOLD the old pose (e.g. grasp after approach) move with it. All or
-        nothing: on any failure nothing changes and StepError says why."""
-        if not 0 <= index < len(self.intents):
-            raise StepError("no such step")
-        new = [copy.copy(it) for it in self.intents]
-        it = new[index]
-        old_end = np.array(it.built["traj"][side][-1])
-        if side not in arms_of(it.arm):
-            raise StepError(f"'{it.name}' does not move the {side} arm")
-        if it.kind == "line":
-            if it.arm == "both":
-                it.target = dict(targets_of(it), **{side: target})
-            else:
-                it.target = target
-        else:
-            q, ok = self.solve_anywhere(side, target, old_end)
-            if not ok:
-                raise StepError(f"'{it.name}': that point is out of reach with this hand orientation")
-            it.end = _copy_q(it.end)
-            it.end[side] = q
-            # hold steps right after it keep holding the moved pose
-            for nxt in new[index + 1:]:
-                if nxt.kind != "joint" or np.max(np.abs(np.asarray(nxt.end[side]) - old_end)) > 1e-4:
-                    break
-                nxt.end = _copy_q(nxt.end)
-                nxt.end[side] = q
-        if it.kind == "line":
-            # hold steps after a line step: re-pointed after the rebuild (their end = the line's end)
-            holds = []
-            for k in range(index + 1, len(new)):
-                if new[k].kind != "joint" or np.max(np.abs(np.asarray(new[k].end[side]) - old_end)) > 1e-4:
-                    break
-                holds.append(k)
-            built = self.rebuild(new[:index + 1])
-            q_line_end = np.array(built[-1].built["traj"][side][-1])
-            for k in holds:
-                new[k].end = _copy_q(new[k].end)
-                new[k].end[side] = q_line_end
+    # ── editing blocks ──
+    def set_times(self, block_id: str, start: float, duration: float) -> None:
+        """New start and duration (both snapped to 0.1 s, halves up); no overlap inside a lane."""
+        start, dur = tlm.snap(start), self._duration(duration)
+        if start < 0:
+            raise StepError("a block cannot start before 0 s")
+        new = self.tl.copy()
+        b = new.find(block_id)
+        i0, i1 = _samples(start), _samples(start) + _samples(dur)
+        for o in new.lanes[b.side]:
+            if o.id != b.id and o.i0 < i1 and i0 < o.i1:
+                raise StepError(f"'{b.name}' would overlap '{o.name}'")
+        b.start, b.duration = start, dur
         self._commit(new)
 
-    # ── editing ──
-    def delete_last(self) -> None:
-        if self.intents:
-            self.intents = self.intents[:-1]
+    def delete(self, block_id: str) -> None:
+        """Delete a block; the arm holds instead and later blocks of the lane start from there."""
+        new = self.tl.copy()
+        b = new.find(block_id)
+        new.lanes[b.side] = [o for o in new.lanes[b.side] if o.id != block_id]
+        self._commit(new)
+
+    def set_hand_end(self, block_id: str, value: float) -> None:
+        """Hand state (1 open, 0 closed) at the end of a block; the next block of the lane starts from it."""
+        if not 0.0 <= float(value) <= 1.0:
+            raise StepError("hand: 0 (closed) .. 1 (open)")
+        new = self.tl.copy()
+        new.find(block_id).hand_end = float(value)
+        self._commit(new)
+
+    @staticmethod
+    def _holds_follow(tl: tlm.Timeline, b: tlm.Block, old_end: np.ndarray, q_end: np.ndarray) -> None:
+        """Joint blocks right after b that only HOLD its old end (e.g. grasp after approach) hold the new one."""
+        for o in sorted((o for o in tl.lanes[b.side] if o.i0 > b.i0), key=lambda o: o.i0):
+            if o.kind != "joint" or np.max(np.abs(o.end_q - old_end)) > HOLD_TOL:
+                break
+            o.end_q = np.array(q_end)
+
+    def move_point(self, block_id: str, target: pin.SE3) -> None:
+        """Move a block's end point (hand pose) to `target`. Line block: new target. Joint block: its
+        end re-solved by IK. Following hold blocks move with it. All or nothing."""
+        new = self.tl.copy()
+        b = new.find(block_id)
+        old_end = np.array(b.traj[-1])
+        if b.kind == "line":
+            line = gc.line_traj(self.arms[b.side], self._q_before(new, b), target, b.k + 1)
+            if line is None:
+                raise StepError(f"'{b.name}': the {b.side} hand's straight line to that point cannot be "
+                                "followed (out of reach or an arm flip)")
+            b.target, q_end = pin.SE3(target), np.array(line[-1])
+        else:
+            q_end, ok = self.solve_anywhere(b.side, target, old_end)
+            if not ok:
+                raise StepError(f"'{b.name}': that point is out of reach with this hand orientation")
+            b.end_q = np.array(q_end)
+        self._holds_follow(new, b, old_end, q_end)
+        self._commit(new)
+
+    def set_block_pose(self, block_id: str, q: np.ndarray) -> None:
+        """The block ends at arm angles q (e.g. the robot's pose): it becomes a joint block to q.
+        Following hold blocks move with it. All or nothing."""
+        new = self.tl.copy()
+        b = new.find(block_id)
+        old_end = np.array(b.traj[-1])
+        b.kind, b.target, b.end_q = "joint", None, np.array(q, dtype=float)
+        self._holds_follow(new, b, old_end, b.end_q)
+        self._commit(new)
 
     def clear(self) -> None:
-        """New sequence: no steps (home is kept)."""
-        self.intents = []
-
-    def delete(self, index: int) -> None:
-        """Delete any step; the following ones are rebuilt from the new predecessor (all or nothing)."""
-        if not 0 <= index < len(self.intents):
-            raise StepError("no such step")
-        self._commit(self.intents[:index] + self.intents[index + 1:])
-
-    def set_hand_end(self, index: int, side: str, value: float) -> None:
-        """Hand state (1 open, 0 closed) at the end of a step; the next step starts from it."""
-        if not 0 <= index < len(self.intents):
-            raise StepError("no such step")
-        new = list(self.intents)
-        new[index] = copy.copy(new[index])
-        new[index].hand_end = dict(new[index].hand_end, **{side: float(value)})
-        self._commit(new)
-
-    def move(self, index: int, delta: int) -> None:
-        j = index + delta
-        if not (0 <= index < len(self.intents) and 0 <= j < len(self.intents)):
-            raise StepError("no step to move there")
-        new = list(self.intents)
-        new[index], new[j] = new[j], new[index]
-        self._commit(new)
-
-    def set_duration(self, index: int, duration: float) -> None:
-        if not 0 <= index < len(self.intents):
-            raise StepError("no such step")
-        new = list(self.intents)
-        new[index] = copy.copy(new[index])
-        new[index].duration = float(duration)
-        self._commit(new)
+        """New sequence: no blocks (home is kept). Undoable."""
+        self._commit(tlm.Timeline(self.tl.home))
 
     def set_home(self, q) -> None:
-        old = self.home
-        self.home = _copy_q(q)
-        try:
-            self._commit(list(self.intents))
-        except StepError:
-            self.home = old
-            raise
+        new = self.tl.copy()
+        new.home = _copy_q(q)
+        self._commit(new)
 
     # ── files ──
     def to_sequence(self) -> dict:
-        if not self.intents:
-            raise StepError("nothing to save: add a step first")
-        return sq.new_sequence(self.home, [it.built for it in self.intents])
+        if not self.tl.blocks():
+            raise StepError("nothing to save: add a move first")
+        seq = sq.new_sequence(self.home, tlm.compile_steps(self.tl))
+        seq["timeline"] = tlm.to_json(self.tl)
+        return seq
 
     def save(self, name: str) -> str:
         if not SAFE_NAME.match(name or ""):
@@ -434,48 +418,29 @@ class Studio:
     def exists(name: str) -> bool:
         return os.path.isfile(os.path.join(config.SEQUENCE_DIR, name + ".json"))
 
+    @staticmethod
+    def delete_saved(name: str) -> None:
+        """Remove sequences/NAME.json (the editor's own hidden files can never be deleted)."""
+        if (name or "").startswith("."):
+            raise StepError("the editor's own files cannot be deleted")
+        if not SAFE_NAME.match(name or ""):
+            raise StepError("file name: letters, digits, - and _ only")
+        try:
+            os.remove(os.path.join(config.SEQUENCE_DIR, name + ".json"))
+        except FileNotFoundError:
+            raise StepError(f"no saved sequence '{name}'")
+
     def load(self, name: str) -> None:
+        """Open a saved sequence (its timeline, or for old files the steps back to back). Undoable;
+        clears redo. On any failure nothing changes."""
         if not SAFE_NAME.match(name or ""):
             raise StepError("file name: letters, digits, - and _ only")
         seq = sq.validate_sequence(os.path.join(config.SEQUENCE_DIR, name + ".json"))
-        intents = []
-        for st in seq["steps"]:
-            end = {s: np.array(st["traj"][s][-1]) for s in config.SIDES}
-            arm, target = st.get("arm", "both"), None
-            if st["type"] == "line":
-                tg = st["target"]
-                target = ({s: gc.se3_from(tg[s]["pos"], tg[s]["wxyz"]) for s in config.SIDES}
-                          if arm == "both" else gc.se3_from(tg["pos"], tg["wxyz"]))
-            intents.append(Intent(st["name"], st["type"], st["duration"], end, dict(st["hand_end"]),
-                                  arm, target))
-        home_old, intents_old = self.home, self.intents
-        self.home = {s: np.array(seq["home"][s], dtype=float) for s in config.SIDES}
-        try:
-            self._commit(intents)
-        except StepError:
-            self.home, self.intents = home_old, intents_old
-            raise
-
-    def moved_sides(self, it: Intent) -> List[str]:
-        """Arms that move during a step."""
-        arrs = sq.step_arrays(it.built)
-        return [s for s in config.SIDES if np.max(np.ptp(arrs[s], axis=0)) > 1e-3]
-
-    def hand_end(self, it: Intent, side: str) -> np.ndarray:
-        """TCP (palm centre) position at the end of a step, pelvis frame, metres."""
-        return self.arms[side].fk(np.array(it.built["traj"][side][-1])).translation.copy()
-
-    def hand_path(self, side: str, every: int = 5) -> np.ndarray:
-        """TCP positions along the whole sequence (every n-th sample), shape (k, 3)."""
-        pts = []
-        for it in self.intents:
-            tr = it.built["traj"][side]
-            for q in tr[::every] + [tr[-1]]:
-                pts.append(self.arms[side].fk(np.array(q)).translation.copy())
-        return np.array(pts)
-
-    def total_time(self) -> float:
-        return float(sum(it.duration for it in self.intents))
+        if "timeline" in seq:
+            tl = tlm.from_json(seq["timeline"], {s: np.array(seq["home"][s], dtype=float) for s in config.SIDES})
+        else:
+            tl = tlm.from_steps(seq)
+        self._commit(tl)
 
 
 # ── Robot: player.py as a separate process ───────────────────────────────────────────────────────

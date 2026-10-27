@@ -1,4 +1,7 @@
-"""Editor logic (Studio, no GUI): example pick, all-or-nothing, rebuild on edits, save/load."""
+"""Editor logic (Studio, no GUI): two-lane timeline edits, pick helper, undo/redo, save/load/delete."""
+import json
+import os
+
 import numpy as np
 import pinocchio as pin
 import pytest
@@ -6,10 +9,13 @@ import pytest
 import config
 import editor
 import sequence as sq
+import timeline as tlm
 
 OPEN = {s: 1.0 for s in config.SIDES}
 # right arm raised from the side; left arm stays at the default home
 RAISE = {"left": np.array(config.HOME["left"]), "right": np.array([0.0, -1.2, 0.0, 1.0, 0.0, 0.0, 0.0])}
+REACH = {"right": np.array([-0.6, -0.3, 0.0, 0.8, 0.0, 0.0, 0.0]),
+         "left": np.array([-0.6, 0.3, 0.0, 0.8, 0.0, 0.0, 0.0])}
 
 
 @pytest.fixture(scope="module")
@@ -29,49 +35,64 @@ def forward(studio):
     return studio.arms["right"].fk(np.zeros(7)).rotation
 
 
+def names(studio, side="right"):
+    return [b.name for b in studio.tl.lanes[side]]
+
+
+def ids(studio, side="right"):
+    return [b.id for b in studio.tl.lanes[side]]
+
+
 def build_example(studio):
-    studio.add_joint_step("raise from the side", RAISE, OPEN, 1.0)
+    """Right lane: raise, pre-grasp, approach, grasp, lift (back to back)."""
+    studio.add_move("right", "joint", "raise from the side", 1.0, OPEN, q_end=RAISE)
     studio.add_pick("right", [0.35, -0.20, 0.05], forward(studio), "front", 0.10, 0.08)
+
+
+def snapshot(studio):
+    return json.dumps(tlm.to_json(studio.tl), sort_keys=True)
 
 
 def test_example_pick(studio):
     build_example(studio)
-    names = [it.name for it in studio.intents]
-    assert names == ["raise from the side", "pre-grasp", "approach", "grasp", "lift"]
-    grasp_end = np.array(studio.intents[3].built["traj"]["right"][-1])
-    tcp = studio.arms["right"].fk(grasp_end).translation
+    assert names(studio) == ["raise from the side", "pre-grasp", "approach", "grasp", "lift"]
+    assert studio.tl.lanes["left"] == []
+    grasp = studio.tl.lanes["right"][3]
+    tcp = studio.arms["right"].fk(grasp.traj[-1]).translation
     assert np.linalg.norm(tcp - [0.35, -0.20, 0.05]) < 1e-3
-    assert studio.intents[3].hand_end["right"] == 0.0 and studio.intents[1].hand_end["right"] == 1.0
+    assert grasp.hand_end == 0.0 and studio.tl.lanes["right"][1].hand_end == 1.0
+    lane = studio.tl.lanes["right"]
+    for a, b in zip(lane, lane[1:]):                                    # back to back
+        assert b.start == pytest.approx(a.start + a.duration)
     seq = studio.to_sequence()
     assert sq.safety_problems(seq, studio.cc) == []
 
 
+def test_add_pick_returns_ids(studio):
+    got = studio.add_pick("right", [0.35, -0.20, 0.05], forward(studio), "front", 0.10, 0.08)
+    assert got == ids(studio)
+
+
 def test_pick_is_all_or_nothing(studio):
-    studio.add_joint_step("raise", RAISE, OPEN, 1.0)
-    before = list(studio.intents)
+    studio.add_move("right", "joint", "raise", 1.0, OPEN, q_end=RAISE)
+    before = snapshot(studio)
     with pytest.raises(editor.StepError):
         studio.add_pick("right", [1.5, -0.2, 0.05], forward(studio), "front")   # out of reach
-    assert studio.intents == before
+    assert snapshot(studio) == before
 
 
-def test_too_fast_step_is_refused(studio):
+def test_too_fast_move_is_refused(studio):
     with pytest.raises(editor.StepError, match="too fast"):
-        studio.add_joint_step("snap", RAISE, OPEN, 0.2)
-    assert studio.intents == []
+        studio.add_move("right", "joint", "snap", 0.2, OPEN, q_end=RAISE)
+    assert studio.tl.blocks() == []
 
 
-def test_colliding_step_is_refused(studio):
+def test_colliding_move_is_refused(studio):
     a = studio.arms["right"]
     q, _ = a.solve(pin.SE3(a.fk(a.q_rest).rotation, np.array([0.05, 0.0, 0.25])), a.q_rest, position_only=True)
     with pytest.raises(editor.StepError, match="collision"):
-        studio.add_joint_step("into chest", {"left": np.array(config.HOME["left"]), "right": q}, OPEN, 2.0)
-
-
-def test_edit_duration_rebuilds_and_keeps_continuity(studio):
-    build_example(studio)
-    studio.set_duration(0, 2.0)
-    assert studio.intents[0].duration == 2.0
-    sq.validate_sequence(studio.to_sequence())          # continuity still holds
+        studio.add_move("right", "joint", "into chest", 2.0, OPEN, q_end={"right": q})
+    assert studio.tl.blocks() == []
 
 
 def test_save_load_round_trip(studio):
@@ -79,10 +100,36 @@ def test_save_load_round_trip(studio):
     path = studio.save("example_pick")
     other = editor.Studio(studio.arms, studio.cc)
     other.load("example_pick")
-    assert [it.name for it in other.intents] == [it.name for it in studio.intents]
+    assert names(other) == names(studio)
     a = np.array(sq.load(path)["steps"][-1]["traj"]["right"])
     b = np.array(other.to_sequence()["steps"][-1]["traj"]["right"])
     assert np.max(np.abs(a - b)) < 1e-3
+
+
+def test_save_has_timeline_and_loads_back(studio):
+    build_example(studio)
+    studio.add_move("left", "joint", "left reach", 1.5, OPEN, q_end=REACH)
+    path = studio.save("with_tl")
+    data = json.loads(open(path).read())
+    assert "timeline" in data and set(data["timeline"]["lanes"]) == set(config.SIDES)
+    other = editor.Studio(studio.arms, studio.cc)
+    other.load("with_tl")
+    for s in config.SIDES:
+        assert [(b.id, b.start, b.duration) for b in other.tl.lanes[s]] == \
+               [(b.id, pytest.approx(b.start), pytest.approx(b.duration)) for b in studio.tl.lanes[s]]
+
+
+def test_load_old_file_without_timeline(studio):
+    build_example(studio)
+    seq = studio.to_sequence()
+    del seq["timeline"]
+    sq.save(seq, os.path.join(config.SEQUENCE_DIR, "old_style.json"))
+    other = editor.Studio(studio.arms, studio.cc)
+    other.load("old_style")
+    assert other.total_time() == pytest.approx(studio.total_time())
+    q_a, _ = studio.pose_at(studio.total_time())
+    q_b, _ = other.pose_at(other.total_time())
+    assert np.max(np.abs(q_a["right"] - q_b["right"])) < 1e-3
 
 
 def test_bad_file_name(studio):
@@ -93,9 +140,8 @@ def test_bad_file_name(studio):
 
 def test_hand_points(studio):
     build_example(studio)
-    grasp = studio.intents[3]
-    assert studio.moved_sides(studio.intents[2]) == ["right"]          # approach moves the right arm
-    assert np.allclose(studio.hand_end(grasp, "right"), [0.35, -0.20, 0.05], atol=1e-3)
+    grasp_id = ids(studio)[3]
+    assert np.allclose(studio.point_pose(grasp_id).translation, [0.35, -0.20, 0.05], atol=1e-3)
     path = studio.hand_path("right")
     assert path.shape[1] == 3 and len(path) > 20
 
@@ -110,157 +156,255 @@ def test_hand_rotation_points_along_approach(studio):
 
 @pytest.mark.parametrize("obj, side", [([0.35, -0.20, 0.05], "right"), ([0.35, 0.20, 0.05], "left")])
 def test_plan_pick_chooses_arm_by_side(studio, obj, side):
-    got_side, approach = studio.plan_pick(obj, replace=True)
+    got_side, approach, new_ids = studio.plan_pick(obj, replace=True)
     assert got_side == side
-    grasp_end = np.array(studio.intents[2].built["traj"][side][-1])         # end of approach
-    assert np.linalg.norm(studio.arms[side].fk(grasp_end).translation - obj) < 1e-3
+    other = "left" if side == "right" else "right"
+    assert new_ids == ids(studio, side) and studio.tl.lanes[other] == []
+    approach_end = studio.tl.lanes[side][2].traj[-1]
+    assert np.linalg.norm(studio.arms[side].fk(approach_end).translation - obj) < 1e-3
     assert sq.safety_problems(studio.to_sequence(), studio.cc) == []
 
 
 def test_plan_pick_unreachable_changes_nothing(studio):
     build_example(studio)
-    before = list(studio.intents)
+    before = snapshot(studio)
     with pytest.raises(editor.StepError, match="no arm/approach"):
         studio.plan_pick([1.5, 0.0, 0.0], replace=True)
-    assert studio.intents == before
+    assert snapshot(studio) == before
+
+
+def test_plan_pick_below_the_pelvis_with_tilt_or_roll(studio):
+    """Needed a tilted/rolled hand: refused by the fixed-orientation planner, works with variants."""
+    side, how, _ = studio.plan_pick([0.25, -0.20, -0.05], replace=True)
+    assert side == "right"
+    approach_end = studio.tl.lanes["right"][2].traj[-1]
+    assert np.linalg.norm(studio.arms["right"].fk(approach_end).translation - [0.25, -0.20, -0.05]) < 1e-3
+    assert sq.safety_problems(studio.to_sequence(), studio.cc) == []
+
+
+def test_plan_pick_with_chosen_arm(studio):
+    side, _, _ = studio.plan_pick([0.30, -0.05, 0.15], replace=True, arm="right")
+    assert side == "right"
+
+
+def test_pick_retime_rounds_up_onto_grid(studio):
+    """1.5 s x 1.5 = 2.25 s is rounded UP to 2.3 s (never faster than the scaled timing)."""
+    studio.PICK_TIME_SCALES = (1.5,)
+    studio.add_pick("right", [0.35, -0.20, 0.05], forward(studio), "front", 0.10, 0.08)
+    durs = [b.duration for b in studio.tl.lanes["right"]]
+    assert durs == [pytest.approx(2.3), pytest.approx(3.0), pytest.approx(1.0), pytest.approx(1.5)]
 
 
 def test_move_line_point_and_hold_follows(studio):
     build_example(studio)                                   # 0 raise, 1 pre-grasp, 2 approach, 3 grasp, 4 lift
-    old = studio.point_pose(2, "right")
+    i = ids(studio)
+    old = studio.point_pose(i[2])
     new = pin.SE3(old.rotation, old.translation + np.array([0.02, 0.0, 0.0]))
-    studio.move_point(2, "right", new)
-    assert np.linalg.norm(studio.point_pose(2, "right").translation - new.translation) < 1e-3
-    assert np.linalg.norm(studio.point_pose(3, "right").translation - new.translation) < 1e-3   # grasp holds it
+    studio.move_point(i[2], new)
+    assert np.linalg.norm(studio.point_pose(i[2]).translation - new.translation) < 1e-3
+    assert np.linalg.norm(studio.point_pose(i[3]).translation - new.translation) < 1e-3   # grasp holds it
     sq.validate_sequence(studio.to_sequence())
     assert sq.safety_problems(studio.to_sequence(), studio.cc) == []
 
 
 def test_move_joint_point(studio):
     build_example(studio)
-    old = studio.point_pose(1, "right")
+    i = ids(studio)
+    old = studio.point_pose(i[1])
     new = pin.SE3(old.rotation, old.translation + np.array([0.0, 0.0, 0.03]))
-    studio.move_point(1, "right", new)
-    assert np.linalg.norm(studio.point_pose(1, "right").translation - new.translation) < 1e-3
+    studio.move_point(i[1], new)
+    assert np.linalg.norm(studio.point_pose(i[1]).translation - new.translation) < 1e-3
 
 
 def test_move_point_out_of_reach_changes_nothing(studio):
     build_example(studio)
-    before = [np.array(it.built["traj"]["right"]) for it in studio.intents]
+    before = snapshot(studio)
     far = pin.SE3(np.eye(3), np.array([1.5, -0.2, 0.0]))
     with pytest.raises(editor.StepError):
-        studio.move_point(2, "right", far)
-    after = [np.array(it.built["traj"]["right"]) for it in studio.intents]
-    assert all(np.array_equal(a, b) for a, b in zip(before, after))
+        studio.move_point(ids(studio)[2], far)
+    assert snapshot(studio) == before
 
 
-def test_plan_pick_below_the_pelvis_with_tilt_or_roll(studio):
-    """Needed a tilted/rolled hand: refused by the fixed-orientation planner, works with variants."""
-    side, how = studio.plan_pick([0.25, -0.20, -0.05], replace=True)
-    assert side == "right"
-    grasp_end = np.array(studio.intents[2].built["traj"]["right"][-1])
-    assert np.linalg.norm(studio.arms["right"].fk(grasp_end).translation - [0.25, -0.20, -0.05]) < 1e-3
-    assert sq.safety_problems(studio.to_sequence(), studio.cc) == []
+def test_set_block_pose(studio):
+    build_example(studio)
+    i = ids(studio)
+    q = studio.tl.find(i[0]).end_q.copy()
+    q[3] += 0.1
+    studio.set_block_pose(i[0], q)
+    b = studio.tl.find(i[0])
+    assert b.kind == "joint" and np.allclose(b.traj[-1], q)
+    sq.validate_sequence(studio.to_sequence())
 
 
-def test_delete_any_step_keeps_continuity(studio):
-    build_example(studio)                                   # 0 raise, 1 pre-grasp, 2 approach, 3 grasp, 4 lift
-    studio.delete(0)                                        # pick now starts from home
-    assert [it.name for it in studio.intents] == ["pre-grasp", "approach", "grasp", "lift"]
+def test_delete_any_block_keeps_continuity(studio):
+    build_example(studio)
+    studio.delete(ids(studio)[0])                           # pick now starts from home (still at 1.0 s)
+    assert names(studio) == ["pre-grasp", "approach", "grasp", "lift"]
     sq.validate_sequence(studio.to_sequence())
     with pytest.raises(editor.StepError):
-        studio.delete(9)
+        studio.delete("nope")
 
 
-def test_set_hand_end_carries_to_next_step(studio):
+def test_set_hand_end_carries_to_next_block(studio):
     build_example(studio)
-    studio.set_hand_end(0, "left", 0.0)                     # close the left hand after 'raise'
-    assert studio.intents[0].hand_end["left"] == 0.0
-    assert studio.intents[1].built["hand_start"]["left"] == 0.0
+    i = ids(studio)
+    studio.set_hand_end(i[0], 0.0)                          # close the right hand after 'raise'
+    assert studio.tl.find(i[0]).hand_end == 0.0
+    _, h = studio.pose_at(studio.tl.find(i[1]).start)
+    assert h["right"] == pytest.approx(0.0)
 
 
 def test_clear_keeps_home(studio):
     build_example(studio)
     home = {s: studio.home[s].copy() for s in config.SIDES}
     studio.clear()
-    assert studio.intents == [] and all(np.array_equal(home[s], studio.home[s]) for s in config.SIDES)
+    assert studio.tl.blocks() == [] and all(np.array_equal(home[s], studio.home[s]) for s in config.SIDES)
     with pytest.raises(editor.StepError, match="nothing to save"):
         studio.to_sequence()
 
 
 def test_pick_without_lift(studio):
     studio.plan_pick([0.35, -0.20, 0.05], lift=0.0, replace=True)
-    assert [it.name for it in studio.intents] == ["pre-grasp", "approach", "grasp"]
-    assert studio.intents[-1].hand_end["right"] == 0.0
+    assert names(studio) == ["pre-grasp", "approach", "grasp"]
+    assert studio.tl.lanes["right"][-1].hand_end == 0.0
     assert sq.safety_problems(studio.to_sequence(), studio.cc) == []
 
 
-def test_joint_step_one_arm_holds_the_other(studio):
-    q = {s: studio.home[s].copy() for s in config.SIDES}
-    q["right"][3] += 0.3
-    q["left"][3] += 0.3                                    # ignored: only the right arm moves
-    studio.add_joint_step("right only", q, OPEN, 1.0, arm="right")
-    tr = studio.intents[0].built["traj"]
-    assert np.allclose(tr["left"][-1], studio.home["left"]) and abs(tr["right"][-1][3] - q["right"][3]) < 1e-4
-    studio.set_arm(0, "both")
-    assert abs(studio.intents[0].built["traj"]["left"][-1][3] - q["left"][3]) < 1e-4
+def test_one_arm_move_leaves_the_other_lane(studio):
+    studio.add_move("right", "joint", "right only", 1.0, OPEN, q_end=REACH)
+    assert studio.tl.lanes["left"] == []
+    q, _ = studio.pose_at(1.0)
+    assert np.allclose(q["left"], studio.home["left"]) and np.allclose(q["right"], REACH["right"], atol=1e-4)
 
 
-def test_two_hand_line_step_and_round_trip(studio):
+def test_two_hand_line_move_and_round_trip(studio):
     ups = {s: studio.arms[s].fk(studio.home[s]) for s in config.SIDES}
     targets = {s: pin.SE3(ups[s].rotation, ups[s].translation + np.array([0.06, 0.0, 0.04])) for s in config.SIDES}
-    studio.add_line_step("both forward", "both", targets, OPEN, 2.0)
-    for s in config.SIDES:
-        assert np.linalg.norm(studio.point_pose(0, s).translation - targets[s].translation) < 1e-3
+    new = studio.add_move("both", "line", "both forward", 2.0, OPEN, targets=targets)
+    assert len(new) == 2
+    for b_id in new:
+        b = studio.tl.find(b_id)
+        assert np.linalg.norm(studio.point_pose(b_id).translation - targets[b.side].translation) < 1e-3
     studio.save("both_line")
     other = editor.Studio(studio.arms, studio.cc)
     other.load("both_line")
-    assert other.intents[0].arm == "both" and set(editor.targets_of(other.intents[0])) == set(config.SIDES)
+    assert all(other.tl.find(b).kind == "line" for b in new)
 
 
-def test_plan_pick_with_chosen_arm(studio):
-    side, _ = studio.plan_pick([0.30, -0.05, 0.15], replace=True, arm="right")
-    assert side == "right"
+def test_add_move_needs_its_targets(studio):
+    with pytest.raises(editor.StepError):
+        studio.add_move("both", "joint", "x", 1.0, OPEN, q_end={"right": REACH["right"]})
+    with pytest.raises(editor.StepError):
+        studio.add_move("left", "line", "x", 1.0, OPEN)
+    with pytest.raises(editor.StepError):
+        studio.add_move("middle", "joint", "x", 1.0, OPEN, q_end=REACH)
+    assert studio.tl.blocks() == []
 
 
-def _one_arm_steps(studio, kind):
-    q = {s: studio.home[s].copy() for s in config.SIDES}
-    q["right"][3] -= 0.3
-    q["left"][3] -= 0.3
-    if kind == "joint":
-        studio.add_joint_step("right up", q, OPEN, 1.0, arm="right")
-        studio.add_joint_step("left up", q, {"left": 0.0, "right": 1.0}, 1.5, arm="left")
-    else:
-        for s, d in (("right", 1.0), ("left", 1.5)):
-            p0 = studio.arms[s].fk(studio.home[s])
-            studio.add_line_step(f"{s} fwd", s, pin.SE3(p0.rotation, p0.translation + [0.05, 0, 0.03]), OPEN, d)
-    return q
+def test_both_arms_start_together(studio):
+    studio.add_move("right", "joint", "r1", 2.0, OPEN, q_end=REACH)
+    assert studio.tl.lane_end("right") == pytest.approx(2.0) and studio.tl.lane_end("left") == 0.0
+    new = studio.add_move("both", "joint", "both back", 1.5, OPEN, q_end=studio.home)
+    assert [studio.tl.find(b).start for b in new] == [pytest.approx(2.0)] * 2
 
 
-def test_merge_two_joint_steps_of_different_arms(studio):
-    q = _one_arm_steps(studio, "joint")
-    studio.merge_with_next(0)
-    assert len(studio.intents) == 1
-    it = studio.intents[0]
-    assert it.arm == "both" and it.duration == 1.5 and it.hand_end["left"] == 0.0
-    for s in config.SIDES:
-        assert abs(it.built["traj"][s][-1][3] - q[s][3]) < 1e-4          # both arms moved in the one step
+def test_set_times_offset(studio):
+    new = studio.add_move("both", "joint", "reach", 1.5, OPEN, q_end=REACH)
+    left = next(b for b in new if studio.tl.find(b).side == "left")
+    start = studio.tl.find(left).start
+    studio.set_times(left, start + 0.5, 1.5)
+    assert studio.tl.find(left).start == pytest.approx(start + 0.5)
+    sq.validate_sequence(studio.to_sequence())
 
 
-def test_merge_two_line_steps_of_different_arms(studio):
-    _one_arm_steps(studio, "line")
-    studio.merge_with_next(0)
-    it = studio.intents[0]
-    assert it.kind == "line" and it.arm == "both" and set(editor.targets_of(it)) == set(config.SIDES)
+def test_set_times_snaps_half_up(studio):
+    (b,) = studio.add_move("right", "joint", "reach", 1.5, OPEN, q_end=REACH)
+    studio.set_times(b, 0.25, 1.53)
+    blk = studio.tl.find(b)
+    assert blk.start == pytest.approx(0.3) and blk.duration == pytest.approx(1.5)
 
 
-def test_merge_refuses_same_arm_or_mixed(studio):
-    build_example(studio)          # 0 raise (joint, both), 1 pre-grasp (joint, right), 2 approach (line, right)
-    with pytest.raises(editor.StepError, match="both move"):
-        studio.merge_with_next(0)                  # raise moves the right arm too
-    with pytest.raises(editor.StepError, match="cannot merge a joint step with a line step"):
-        studio.merge_with_next(1)                  # joint + line
-    assert len(studio.intents) == 5                # nothing changed
+def test_set_times_refuses_overlap_and_short(studio):
+    (a,) = studio.add_move("right", "joint", "reach", 1.5, OPEN, q_end=REACH)
+    (b,) = studio.add_move("right", "joint", "back", 1.5, OPEN, q_end=studio.home)
+    before = snapshot(studio)
+    with pytest.raises(editor.StepError, match="would overlap 'reach'"):
+        studio.set_times(b, 1.0, 1.5)
+    with pytest.raises(editor.StepError, match="at least 0.2 s"):
+        studio.set_times(b, 1.5, 0.1)
+    with pytest.raises(editor.StepError):
+        studio.set_times(a, -1.0, 1.5)
+    assert snapshot(studio) == before
+
+
+def test_moving_block_breaks_next_line_block_refused(studio):
+    """Lane = joint reach then a line approach: changing the reach so the line (which starts where the
+    reach ends) can no longer be followed in its time is refused, nothing changes."""
+    (reach,) = studio.add_move("right", "joint", "reach", 1.5, OPEN, q_end=REACH)
+    p = studio.point_pose(reach)
+    tgt = pin.SE3(p.rotation, p.translation + np.array([0.03, 0.0, 0.03]))
+    studio.add_move("right", "line", "approach", 0.5, OPEN, targets={"right": tgt})
+    before = snapshot(studio)
+    far = pin.SE3(p.rotation, p.translation + np.array([-0.10, 0.0, 0.0]))     # reachable, but the
+    with pytest.raises(editor.StepError, match="'approach': too fast"):         # 0.5 s line gets too long
+        studio.move_point(reach, far)
+    assert snapshot(studio) == before
+    with pytest.raises(editor.StepError, match="'approach': too fast"):
+        studio.set_block_pose(reach, studio.home["right"])
+    assert snapshot(studio) == before
+
+
+def test_undo_redo(studio):
+    (b,) = studio.add_move("right", "joint", "reach", 1.5, OPEN, q_end=REACH)
+    studio.set_times(b, 0.5, 2.0)
+    assert studio.undo()
+    blk = studio.tl.find(b)
+    assert (blk.start, blk.duration) == (pytest.approx(0.0), pytest.approx(1.5))
+    assert studio.redo()
+    blk = studio.tl.find(b)
+    assert (blk.start, blk.duration) == (pytest.approx(0.5), pytest.approx(2.0))
+    assert not studio.redo()
+    # a refused edit adds nothing
+    with pytest.raises(editor.StepError):
+        studio.set_times(b, 0.5, 0.1)
+    assert studio.undo()
+    assert studio.tl.find(b).start == pytest.approx(0.0)
+    assert studio.undo()
+    assert studio.tl.blocks() == []
+    assert not studio.undo()
+    # a new edit clears redo
+    studio.redo()
+    studio.clear()
+    assert not studio.redo()
+
+
+def test_undo_keeps_twenty(studio):
+    (b,) = studio.add_move("right", "joint", "reach", 1.5, OPEN, q_end=REACH)
+    for k in range(25):
+        studio.set_times(b, 0.1 * (k + 1), 1.5)
+    n = 0
+    while studio.undo():
+        n += 1
+    assert n == config.UNDO_DEPTH
+    assert studio.tl.find(b).start == pytest.approx(0.5)        # 25 - 20 = 5th edit
+
+
+def test_load_is_undoable_and_resets_redo(studio):
+    build_example(studio)
+    studio.save("one")
+    studio.clear()
+    studio.undo()                                           # redo now has the cleared state
+    studio.load("one")
+    assert not studio.redo()
+    assert studio.undo()
+
+
+def test_set_home_is_undoable(studio):
+    old = {s: studio.home[s].copy() for s in config.SIDES}
+    studio.set_home(REACH)
+    assert np.allclose(studio.home["right"], REACH["right"])
+    studio.undo()
+    assert np.allclose(studio.home["right"], old["right"])
 
 
 def test_saved_names_and_exists(studio):
@@ -269,6 +413,20 @@ def test_saved_names_and_exists(studio):
     import time as _t
     _t.sleep(0.02)
     studio.save("second")
-    names = studio.saved_names()
-    assert names[:2] == ["second", "first"]                  # newest first
+    names_ = studio.saved_names()
+    assert names_[:2] == ["second", "first"]                 # newest first
     assert studio.exists("first") and not studio.exists("nope")
+
+
+def test_delete_saved(studio):
+    build_example(studio)
+    studio.save("tmp_del")
+    assert "tmp_del" in studio.saved_names()
+    editor.Studio.delete_saved("tmp_del")
+    assert "tmp_del" not in studio.saved_names()
+    assert studio.tl.blocks() != []                         # what is open is untouched
+    for bad in (".robot_run", "../x"):
+        with pytest.raises(editor.StepError):
+            editor.Studio.delete_saved(bad)
+    with pytest.raises(editor.StepError):
+        editor.Studio.delete_saved("tmp_del")               # already gone

@@ -132,6 +132,7 @@ def test_find_missing_and_copy():
     assert tl.lanes["right"][0].start == 0.0
     assert tl.total_time() == pytest.approx(1.0)
     assert tlm.snap(1.23) == pytest.approx(1.2) and tlm.snap(0.06) == pytest.approx(0.1)
+    assert tlm.snap(0.25) == pytest.approx(0.3) and tlm.snap(0.35) == pytest.approx(0.4)
 
 
 OLD_FILES = sorted(p for p in glob.glob(os.path.join(config.HERE, "sequences", "*.json"))
@@ -156,14 +157,20 @@ def test_old_files_migrate_exactly(path, arms, cc):
 
 
 def test_old_line_and_one_arm_steps_migrate(arms, cc):
-    """A Studio-built file with a one-arm joint step, a line step and a hand change (no such file on disk)."""
-    import editor
-    st = editor.Studio(arms, cc)
-    st.add_joint_step("reach", REACH, {s: 1.0 for s in config.SIDES}, 1.5, arm="right")
+    """An old-format file with a one-arm joint step, a line step and a hand change (no such file on disk)."""
+    open_ = {s: 1.0 for s in config.SIDES}
+    n1, n2 = gc.n_samples(1.5), gc.n_samples(1.0)
+    reach = sq.make_step("reach", "joint", 1.5,
+                         {"right": gc.joint_traj(HOME["right"], REACH["right"], n1),
+                          "left": np.tile(HOME["left"], (n1, 1))}, open_, open_, arm="right")
     start = arms["right"].fk(REACH["right"])
     target = gc.se3_from(start.translation + np.array([0.0, 0.0, 0.05]), gc.wxyz_of(start))
-    st.add_line_step("lift", "right", target, {"right": 1.0, "left": 0.0}, 1.0)
-    seq = sq.new_sequence(st.home, [it.built for it in st.intents])
+    line = gc.line_traj(arms["right"], np.array(reach["traj"]["right"][-1]), target, n2)
+    lift = sq.make_step("lift", "line", 1.0, {"right": line, "left": np.tile(HOME["left"], (n2, 1))},
+                        open_, {"right": 1.0, "left": 0.0}, arm="right",
+                        target={"pos": target.translation.tolist(), "wxyz": gc.wxyz_of(target)})
+    seq = sq.new_sequence(HOME, [reach, lift])
+    sq.validate_sequence(seq)
     tl = tlm.build(tlm.from_steps(seq), arms, cc)
     assert [(b.side, b.kind) for b in tl.blocks()] == [("right", "joint"), ("left", "joint"), ("right", "line")]
     q, h = tlm.sample(tl)

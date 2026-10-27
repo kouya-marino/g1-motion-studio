@@ -10,6 +10,7 @@ value to `hand_end` during the block. Blocks of different lanes that overlap run
 Internally every time is an integer sample index at TRAJ_RATE.
 """
 import copy
+import math
 import uuid
 from dataclasses import dataclass
 from typing import Dict, List, Optional, Tuple
@@ -98,9 +99,9 @@ def new_id() -> str:
 
 
 def snap(t: float) -> float:
-    """Onto the TIMELINE_GRID (0.1 s)."""
+    """Onto the TIMELINE_GRID (0.1 s), halves rounded up (0.25 -> 0.3)."""
     g = config.TIMELINE_GRID
-    return round(round(float(t) / g) * g, 6)
+    return round(math.floor(float(t) / g + 0.5 + 1e-9) * g, 6)
 
 
 # ── building ──────────────────────────────────────────────────────────────────────────────────

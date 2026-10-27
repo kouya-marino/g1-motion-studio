@@ -79,6 +79,16 @@ def _vec7(v, where: str) -> np.ndarray:
     return a
 
 
+def _check_timeline_shape(tl) -> None:
+    """The editable source (editor timeline): only its shape is checked; the steps are what plays."""
+    lanes = tl.get("lanes") if isinstance(tl, dict) else None
+    if not isinstance(lanes, dict) or not all(isinstance(lanes.get(s), list) for s in config.SIDES):
+        raise SequenceError("timeline must be {lanes: {right: [...], left: [...]}}")
+    for s in config.SIDES:
+        if not all(isinstance(b, dict) for b in lanes[s]):
+            raise SequenceError(f"timeline.lanes.{s}: every block must be an object")
+
+
 def validate_sequence(src) -> dict:
     """Validate a sequence (path or dict) and return it as a dict. Raises SequenceError."""
     if isinstance(src, str):
@@ -106,6 +116,8 @@ def validate_sequence(src) -> dict:
         raise SequenceError("home must have left and right")
     for s in config.SIDES:
         _vec7(home.get(s), f"home.{s}")
+    if "timeline" in seq:
+        _check_timeline_shape(seq["timeline"])
     steps = seq.get("steps")
     if not isinstance(steps, list) or not steps:
         raise SequenceError("the sequence has no steps")
