@@ -9,10 +9,12 @@ Run it inside tmux, with the Unitree remote in hand and 1 m clear around the arm
 
 Order: validate (speed + self-collision) -> read the measured pose -> summary (--dry-run stops) ->
 Enter -> weight 0->1 over WEIGHT_RAMP_S holding the measured pose -> min-jerk to the first sample ->
-play -> hold 1 s -> back to the measured pose (unless --no-return) -> ALWAYS weight ->0 over
+play -> hold 1 s -> back to the measured pose (unless --no-return), or with --hold-at-end S keep holding
+the end pose up to S s (Ctrl+C / the editor's STOP ends the hold) -> ALWAYS weight ->0 over
 RELEASE_RAMP_S holding the last command (finally, Ctrl+C, SIGTERM, abort).
 """
 import argparse
+import json
 import signal
 import subprocess
 import sys
@@ -46,10 +48,15 @@ class RobotIO:
         self._sub = ChannelSubscriber("rt/lowstate", LowState_)
         self._sub.Init(self._on_state, 10)
         self._pub = None
+        self._waist_hold = None
 
     def _on_state(self, msg):
         self._state = msg
         self._stamp = time.perf_counter()
+
+    def waist(self) -> np.ndarray:
+        """Measured waist yaw, roll, pitch."""
+        return np.array([self._state.motor_state[i].q for i in config.WAIST_MOTOR_INDEX])
 
     def latest(self):
         """(receive time, {side: (7,)}) or None before the first message."""
@@ -68,6 +75,16 @@ class RobotIO:
             self._pub.Init()
             self._cmd = unitree_hg_msg_dds__LowCmd_()
             self._crc = CRC()
+        if self._waist_hold is None:
+            # Hold the waist where it is for the whole run: arm_sdk takes it over too, and default
+            # slots (kp = 0) would leave it limp. Measured once, before the first frame.
+            if self._state is None:
+                raise RuntimeError("no rt/lowstate: cannot hold the waist, refusing to command")
+            self._waist_hold = self.waist()
+        for k, i in enumerate(config.WAIST_MOTOR_INDEX):
+            m = self._cmd.motor_cmd[i]
+            m.mode, m.q, m.dq, m.tau = 1, float(self._waist_hold[k]), 0.0, 0.0
+            m.kp, m.kd = config.WAIST_KP[k], config.WAIST_KD[k]
         for s in config.SIDES:
             for k, i in enumerate(config.MOTOR_INDEX[s]):
                 m = self._cmd.motor_cmd[i]
@@ -81,6 +98,59 @@ class RobotIO:
         self._pub.Write(self._cmd)
 
 
+STATE_PERIOD = 1 / 30   # s between STATE lines for the editor's live view (30 Hz)
+
+
+def state_dict(io, arms, cmd=None) -> dict:
+    """Measured arms (+ waist, legs, IMU roll/pitch/yaw) and, while playing, the commanded arms."""
+    d = {s: [round(float(v), 4) for v in arms[s]] for s in config.SIDES}
+    if cmd is not None:
+        d["cmd"] = {s: [round(float(v), 4) for v in cmd[s]] for s in config.SIDES}
+    if hasattr(io, "waist") and getattr(io, "_state", None) is not None:
+        d["waist"] = [round(float(v), 4) for v in io.waist()]
+        ms = io._state.motor_state                     # legs, for the editor's live 3D view only
+        d["legs"] = {"left": [round(float(ms[i].q), 4) for i in range(0, 6)],
+                     "right": [round(float(ms[i].q), 4) for i in range(6, 12)]}
+        imu = getattr(io._state, "imu_state", None)
+        if imu is not None:
+            d["rpy"] = [round(float(v), 4) for v in imu.rpy]   # pelvis tilt, for the robot's CoM
+    return d
+
+
+def say(*args, **kwargs) -> None:
+    """print() that never raises: a closed stdout (editor gone) must not skip the release."""
+    try:
+        print(*args, **kwargs)
+    except OSError:
+        pass
+
+
+def print_state(d: dict) -> None:
+    try:
+        print("STATE " + json.dumps(d), flush=True)
+    except OSError as e:                       # the editor reading our stdout is gone: nobody watches
+        raise Abort(f"state output closed ({e})")
+
+
+def monitor(io) -> int:
+    """Read-only: print the measured pose ~30 Hz until Ctrl+C / SIGTERM. Never sends anything."""
+    signal.signal(signal.SIGTERM, lambda *_: (_ for _ in ()).throw(KeyboardInterrupt()))
+    quiet_since = time.perf_counter()          # grace period before the first message
+    try:
+        while True:
+            st = io.latest()
+            if st is None or time.perf_counter() - st[0] > 1.0:
+                if quiet_since is None or time.perf_counter() - quiet_since > 5.0:
+                    print("no rt/lowstate (robot off or wrong --iface?)", flush=True)
+                    quiet_since = time.perf_counter()
+            else:
+                quiet_since = None
+                print_state(state_dict(io, st[1]))
+            time.sleep(STATE_PERIOD)
+    except (KeyboardInterrupt, Abort):
+        return 0
+
+
 def arm_server_active() -> bool:
     return subprocess.run(["systemctl", "is-active", "--quiet", config.ARM_SERVER_UNIT]).returncode == 0
 
@@ -89,8 +159,11 @@ def arm_server_active() -> bool:
 
 class Player:
     def __init__(self, io, hands=None, now: Callable[[], float] = time.perf_counter,
-                 sleep: Callable[[float], None] = time.sleep, speed: float = 1.0, log=print):
+                 sleep: Callable[[float], None] = time.sleep, speed: float = 1.0, log=print,
+                 state_out: Optional[Callable[[dict], None]] = None):
         self.io, self.hands, self.now, self.sleep, self.log = io, hands, now, sleep, log
+        self.state_out = state_out            # editor's live 3D view: measured pose ~30 Hz
+        self._last_state_out = -1.0
         self.speed = speed
         self.weight = 0.0
         self.last_cmd: Optional[Dict[str, np.ndarray]] = None
@@ -98,6 +171,7 @@ class Player:
         self.overruns_5ms = 0
         self._err_since: Optional[float] = None
         self.dt = 1.0 / config.CONTROL_HZ
+        self.holding = False                  # in the hold at the end (the sequence itself is done)
 
     # one control tick at an absolute deadline
     def _tick(self, deadline: float, q: Dict[str, np.ndarray], weight: float, hand=None, check=True):
@@ -111,6 +185,9 @@ class Player:
         st = self.io.latest()
         if st is None or self.now() - st[0] > config.LOWSTATE_TIMEOUT:
             raise Abort(f"rt/lowstate stopped for more than {config.LOWSTATE_TIMEOUT} s")
+        if self.state_out is not None and self.now() - self._last_state_out >= STATE_PERIOD:
+            self._last_state_out = self.now()
+            self.state_out(state_dict(self.io, st[1], q))
         if check and weight >= 1.0 and self.last_cmd is not None:
             err = max(np.max(np.abs(st[1][s] - self.last_cmd[s])) for s in config.SIDES)
             if err > config.MAX_TRACKING_ERR:
@@ -180,7 +257,7 @@ class Player:
                 self.log(f"release: write failed ({e})")
             self.weight = w0 * (1.0 - k / n)
 
-    def run(self, seq: dict, q_meas, back: bool = True):
+    def run(self, seq: dict, q_meas, back: bool = True, hold_end: float = 0.0):
         first = {s: np.array(seq["steps"][0]["traj"][s][0]) for s in config.SIDES}
         self.ramp_in(q_meas)
         self.move(q_meas, first, config.MOVE_TO_START_S)
@@ -188,11 +265,34 @@ class Player:
             self.log(f"step {i}/{len(seq['steps'])}: {step['name']}")
             self.play_step(step)
         self.hold(1.0)
-        if back:
+        if hold_end > 0:                       # Ctrl+C / STOP ends it early; the watchdogs stay on
+            self.holding = True
+            self.log(f"holding the end pose (up to {hold_end:.0f} s): STOP releases the arms")
+            self.hold(hold_end)
+            self.log("hold time over: releasing")
+        elif back:
             self.move(self.last_cmd, q_meas, config.MOVE_TO_START_S)
 
 
 # ── checks before anything moves ────────────────────────────────────────────────────────────────
+
+def transition_problems(seq: dict, q_meas, checker, back: bool = True):
+    """Self-collision of the moves only the player makes: measured pose -> first sample, and (unless
+    --no-return) last sample -> measured pose; both min-jerk over MOVE_TO_START_S."""
+    n = gc.n_samples(config.MOVE_TO_START_S)
+    first = {s: np.array(seq["steps"][0]["traj"][s][0]) for s in config.SIDES}
+    last = {s: np.array(seq["steps"][-1]["traj"][s][-1]) for s in config.SIDES}
+    moves = [("move to the first pose", q_meas, first)] + ([("return to the start pose", last, q_meas)] if back else [])
+    problems = []
+    now_hit = checker.check(q_meas)
+    if now_hit:
+        problems.append(f"the arms are already within {config.COLLISION_MARGIN * 100:.0f} cm of the body: {now_hit}")
+    for name, a, b in moves:
+        hit, frac = checker.check_traj({s: gc.joint_traj(a[s], b[s], n) for s in config.SIDES})
+        if hit:
+            problems.append(f"{name}: collision at {frac:.0%}: {hit}")
+    return problems
+
 
 def preflight(seq: dict, checker) -> None:
     problems = sq.safety_problems(seq, checker)
@@ -222,23 +322,57 @@ def uses_hands(seq: dict) -> bool:
 
 def main(argv=None) -> int:
     ap = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
-    ap.add_argument("file")
+    ap.add_argument("file", nargs="?", help="sequence to play (not needed with --read-pose)")
     ap.add_argument("--iface", default="eth0", help="interface holding 192.168.123.164 (see `ip addr`)")
     ap.add_argument("--sim", action="store_true", help="unitree_mujoco: domain 1, lo, rt/lowcmd, no hands")
     ap.add_argument("--no-hands", action="store_true")
     ap.add_argument("--no-return", action="store_true")
+    ap.add_argument("--hold-at-end", type=float, default=0.0, metavar="S",
+                    help=f"hold the end pose up to S s (max {config.HOLD_AT_END_MAX_S:.0f}) instead of returning; "
+                         "Ctrl+C releases")
     ap.add_argument("--dry-run", action="store_true", help="checks and summary only; nothing is sent")
     ap.add_argument("--speed", type=float, default=1.0, help=f"{config.SPEED_MIN} .. {config.SPEED_MAX}")
     ap.add_argument("--force-start", action="store_true",
                     help=f"allow a start offset above {config.MAX_START_OFFSET_DEG} deg")
+    ap.add_argument("--yes", action="store_true",
+                    help="start without the Enter prompt (the editor confirms with a typed PLAY instead)")
+    ap.add_argument("--read-pose", action="store_true",
+                    help="print the measured arm angles as JSON and exit (read-only)")
+    ap.add_argument("--monitor", action="store_true",
+                    help="print the measured pose ~30 Hz until Ctrl+C (read-only; editor live view)")
+    ap.add_argument("--stream-state", action="store_true",
+                    help="while playing, print STATE lines (~30 Hz) for the editor's live 3D view")
     args = ap.parse_args(argv)
 
+    if args.monitor:
+        return monitor(RobotIO(args.iface, sim=args.sim))
+    if args.read_pose:
+        io = RobotIO(args.iface, sim=args.sim)
+        q = wait_lowstate(io)
+        if q is None:
+            print(f"no rt/lowstate within {config.LOWSTATE_FIRST_TIMEOUT:.0f} s on {args.iface}")
+            return 2
+        print("POSE " + json.dumps({s: [round(float(v), 5) for v in q[s]] for s in config.SIDES}))
+        return 0
+    if not args.file:
+        ap.error("a sequence file is required")
+
+    if not args.dry_run and not args.sim and config.REAL_ROBOT_LOCKOUT:
+        print("real-robot playback is disabled (config.REAL_ROBOT_LOCKOUT): "
+              + config.REAL_ROBOT_LOCKOUT)
+        return 2
+    if not 0.0 <= args.hold_at_end <= config.HOLD_AT_END_MAX_S:
+        print(f"--hold-at-end must be between 0 and {config.HOLD_AT_END_MAX_S:.0f} s")
+        return 2
+    if args.hold_at_end > 0:
+        args.no_return = True                  # holding the end pose replaces the return
     if not config.SPEED_MIN <= args.speed <= config.SPEED_MAX:
         print(f"--speed must be between {config.SPEED_MIN} and {config.SPEED_MAX}")
         return 2
     try:
         seq = sq.validate_sequence(args.file)
-        preflight(seq, collision.CollisionChecker())
+        checker = collision.CollisionChecker()
+        preflight(seq, checker)
     except (sq.SequenceError, Abort) as e:
         print(e)
         return 2
@@ -250,7 +384,9 @@ def main(argv=None) -> int:
     io = RobotIO(args.iface, sim=args.sim)
     q_meas = wait_lowstate(io)
     total = sum(st["duration"] for st in seq["steps"]) / args.speed
-    print(f"{args.file}: {len(seq['steps'])} steps, {total:.1f} s at speed {args.speed}")
+    end = (f"then holds the end pose up to {args.hold_at_end:.0f} s (STOP releases)" if args.hold_at_end > 0
+           else "then stays at the end" if args.no_return else "then returns to the start pose")
+    print(f"{args.file}: {len(seq['steps'])} steps, {total:.1f} s at speed {args.speed}, {end}")
     if q_meas is None:
         print(f"no rt/lowstate within {config.LOWSTATE_FIRST_TIMEOUT:.0f} s on {args.iface}"
               + (" (dry run: start offset not checked)" if args.dry_run else ""))
@@ -265,6 +401,11 @@ def main(argv=None) -> int:
     if offset > config.MAX_START_OFFSET_DEG and not args.force_start:
         print(f"above {config.MAX_START_OFFSET_DEG} deg: move the arms closer or pass --force-start")
         return 2
+    problems = transition_problems(seq, q_meas, checker, back=not args.no_return)
+    if problems:
+        print("refusing to play:\n  " + "\n  ".join(problems))
+        return 2
+    print("collision check of the moves to the first pose and back: clear")
     if args.dry_run:
         print("dry run: nothing sent")
         return 0
@@ -279,33 +420,40 @@ def main(argv=None) -> int:
             print(f"hands not answering ({e}); fit/check them or pass --no-hands")
             return 2
 
-    input("Ready. Unitree remote in hand, 1 m clear around the arms. Press Enter to start (Ctrl+C aborts).")
+    if not args.yes:
+        input("Ready. Unitree remote in hand, 1 m clear around the arms. Press Enter to start (Ctrl+C aborts).")
 
     def on_term(signum, frame):
         raise Abort("SIGTERM")
     signal.signal(signal.SIGTERM, on_term)
 
-    player = Player(io, hands, speed=args.speed)
+    player = Player(io, hands, speed=args.speed, log=say, state_out=print_state if args.stream_state else None)
     code = 0
     try:
-        player.run(seq, q_meas, back=not args.no_return)
-        print("done")
-    except (Abort, KeyboardInterrupt) as e:
-        print(f"aborted: {e or 'Ctrl+C'}")
+        player.run(seq, q_meas, back=not args.no_return, hold_end=args.hold_at_end)
+        say("done")
+    except KeyboardInterrupt:
+        if player.holding:                     # the sequence finished; STOP just ends the hold
+            say("hold ended by STOP")
+        else:
+            say("aborted: Ctrl+C")
+            code = 1
+    except Abort as e:
+        say(f"aborted: {e}")
         code = 1
     finally:
         signal.signal(signal.SIGINT, signal.SIG_IGN)       # a second Ctrl+C must not cut the release
         signal.signal(signal.SIGTERM, signal.SIG_IGN)
-        print(f"releasing arms over {config.RELEASE_RAMP_S:.0f} s ...")
+        say(f"releasing arms over {config.RELEASE_RAMP_S:.0f} s ...")   # say(): never raises
         player.release()
         if hands is not None:
             hands.close()
             if hands.errors:
-                print("hand errors:", *hands.errors[:5], sep="\n  ")
-        print(f"released. worst loop overrun {player.worst_overrun * 1000:.1f} ms, "
-              f"{player.overruns_5ms} overruns above 5 ms")
+                say("hand errors:", *hands.errors[:5], sep="\n  ")
+        say(f"released. worst loop overrun {player.worst_overrun * 1000:.1f} ms, "
+            f"{player.overruns_5ms} overruns above 5 ms")
         if player.overruns_5ms > 0.01 * config.CONTROL_HZ * total:
-            print("frequent overruns: set CONTROL_HZ = 100 in config.py")
+            say("frequent overruns: set CONTROL_HZ = 100 in config.py")
     return code
 
 

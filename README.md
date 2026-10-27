@@ -18,24 +18,65 @@ Pinocchio 3.7 and coal come with the stack; the editor adds `viser==1.1.1` and `
 Run the tests: `python -m pytest` (no robot needed).
 
 ## Daily use
-1. **Edit:** `python editor.py`, open http://192.168.100.99:8080.
+1. **Edit:** `python editor.py`, open http://192.168.100.99:8080. The panel: **Status** and **STOP robot** on top;
+   tabs **Build** (ball → Plan pick, move the hand, Add move, Advanced: joint sliders, manual pick, editor pose as
+   home), **Sequence** (timeline, lane sliders, preview, Undo/Redo, selected-block card; Home; File) and
+   **Robot** (speed, dry run, play, live view; Settings; Info). Details below.
    - *Pose:* pick the arm, drag the gizmo (the hand follows by IK), type an xyz and press *Move hand to
      xyz*, or use the joint sliders. A red hand capsule and the status line show collisions.
-   - *Hands:* 1 = open, 0 = closed; stored on the next step.
-   - *Add step:* name, motion (**joint** = fast free move, **line** = straight precise hand path, one arm),
-     duration. A step that is too fast (> 3 rad/s) or collides is refused with the reason.
+   - *Hands:* 1 = open, 0 = closed; stored on the next move.
+   - *Add move:* name, arms (**right** / **left** / **both**), motion (**joint** = fast free move, **line** =
+     straight precise hand path), duration. The move becomes a block at the end of its arm's lane; with *both*,
+     one block per lane, both starting at the later lane end so they run together. A move that is too fast
+     (> 3 rad/s) or collides is refused with the reason.
    - *Pick helper:* object xyz, approach (front / above / side), distances: adds pre-grasp, approach,
-     grasp (hand closes), lift; hand orientation = gizmo orientation. All or nothing.
-   - *Sequence:* list, **Play preview**, delete last, move/duration edits (trajectories are rebuilt),
-     **Use current pose as home**, Save / Load.
-   - **Home:** the default home is all joints 0 (forearms straight forward). G1 rests with the elbows
-     at about 80°, so build sequences from a home near the real rest pose, or the player will refuse a
-     start offset above 60°.
+     grasp (hand closes), lift as blocks back to back in that arm's lane; hand orientation = gizmo
+     orientation. All or nothing.
+   - *Sequence tab = a timeline with one lane per arm:* **Right** (red blocks) above **Left** (blue). Blocks
+     that overlap in time run at the same time; where a block starts is the offset between the arms; a gap =
+     that arm holds still. Change it four ways: **drag** a block (move in time) or its left/right edge (change
+     start or end); **click** a block to select it; **slide** a handle of the lane sliders below it (one handle
+     per block start and end); **type** Start and Duration in the *Selected block* card and press **Set**.
+     Times snap to 0.1 s, a block lasts at least 0.2 s, blocks of one lane never overlap. Every edit is
+     re-checked (speed, line followable, self-collision of both arms together); a refused edit snaps back and
+     the status line says why (and when, for a collision). **Undo** / **Redo** keep the last 20 edits.
+     The card also sets the hand at the end of the block, *Drag its point in 3D* (block end points: red =
+     right lane, blue = left; clicking one also selects it), *Take robot's arm pose* (that block ends at
+     G1's measured arm pose) and **Delete**. **Play preview** shows a green playhead on the timeline.
+     The timeline is a small page the editor serves on port **8083** (`config.TIMELINE_PORT`) and shows
+     inside the panel; open the editor by the robot's IP and both ports must be reachable.
+   - *File:* Save (asks before overwriting), Load selected, **Delete selected** (asks first: "Delete 'NAME'?
+     This removes sequences/NAME.json."; what is open in the editor stays). Saved files hold the compiled steps
+     the player runs plus the editable timeline; older files without a timeline still load (each old step
+     becomes blocks back to back).
+   - **Home:** the default home is G1's own default arm position (elbows ~56°, measured 2026-10-22).
+     If the arms rest elsewhere, press **Use robot pose as home** (Robot panel); the player refuses a start
+     offset above 60°.
 2. **Check:** `python player.py sequences/NAME.json --iface eth0 --dry-run` — validates, reads the
    measured arm pose, prints measured vs first-sample angles and the start offset. Nothing is sent.
 3. **Play** (see Safety first): stop the arm server (WebApp Menu → Modules → g1-armserver), then in tmux:
    `python player.py sequences/NAME.json --iface eth0 --speed 0.25`, press Enter. Options:
-   `--no-hands`, `--no-return`, `--speed 0.25..1.0`, `--force-start`, `--sim` (unitree_mujoco, not installed yet).
+   `--no-hands`, `--no-return`, `--hold-at-end 60` (Ctrl+C releases), `--speed 0.25..1.0`, `--force-start`, `--sim` (unitree_mujoco, not installed yet).
+
+## Playing from the editor (Robot panel)
+The editor can start `player.py` for you; the player still does every check and ramp.
+1. Stop **g1-armserver** (WebApp Menu → Modules). Remote in hand, 1 m clear.
+2. **Use robot pose as home** — reads the real arm angles (read-only), so the sequence starts where the arms are.
+3. Build or load the sequence; check it with **Play preview**.
+4. Set **Speed** (0.25 first), **Use hands** (off until the hands are fitted), **Return to start**.
+   **Hold at end (max 60 s)** keeps the arms at the last pose until **STOP robot** (or 60 s), instead of
+   returning. Whatever the choice, the run ends by handing the arms back to G1's controller over 3 s,
+   which brings them to the default pose; STOP does the same.
+5. **Dry run** — the log shows measured vs first-sample angles and the start offset. **Play on robot** is
+   enabled only after a successful dry run of exactly this sequence and these options; any change needs a new
+   dry run, and so does every real run.
+6. **Play on robot** → type **PLAY** in the dialog → Start.
+**Live robot view** (read-only, also while the arm server runs) shows the whole robot at 30 Hz: arms, waist,
+   legs and the pelvis tilt from the IMU (feet kept on the floor; walking and turning are not shown).
+   **Live joints** lists all 29 joint angles, the IMU and where the hands, feet, torso and head are.
+   Centre of mass: grey = standing normally, red = simulated (planned pose during a run), blue = the robot.
+7. **STOP** at any time releases the arms smoothly over 3 s (same as Ctrl+C). If the last browser
+   disconnects (Wi-Fi drop, tab closed) or the editor exits, the run is stopped the same way.
 
 ## Safety (always)
 - Run the player **inside tmux** (a Wi-Fi drop must not kill it mid-motion); keep the **Unitree remote in
@@ -73,9 +114,10 @@ Run the tests: `python -m pytest` (no robot needed).
 | Symptom | Fix |
 |---|---|
 | Editor page empty | `python editor.py` running? Port 8080 free? Use the robot's Wi-Fi IP. |
-| "too fast" when adding a step | make the step longer |
-| "collision at N% of step" | add an intermediate step that goes around |
-| "line cannot be followed" | out of reach or an arm flip: use a joint step first |
+| Timeline box says "waiting for editor..." | Port 8083 (`TIMELINE_PORT`) blocked or used by another program; restart the editor. |
+| "too fast" when adding a move | make the block longer |
+| "collision at T s: ... (blocks ...)" | shift one arm's block in time, or add an intermediate move that goes around |
+| "line cannot be followed" | out of reach or an arm flip: use a joint move first |
 | Player: "g1-armserver is running" | stop it from WebApp Menu → Modules |
 | Player: "no rt/lowstate" | robot on? `--iface` is the interface with 192.168.123.164 (`ip addr`) |
 | Player: start offset above 60° | move the arms closer to the first pose, rebuild with a home near rest, or `--force-start` |

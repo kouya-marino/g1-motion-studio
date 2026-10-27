@@ -76,3 +76,21 @@ def test_saved_values_are_rounded(tmp_path):
     data = json.loads(path.read_text())
     v = data["steps"][0]["traj"]["left"][7][1]
     assert round(v, 5) == v
+
+
+@pytest.mark.parametrize("timeline", [
+    [],
+    {"lanes": []},
+    {"lanes": {"right": []}},
+    {"lanes": {"right": [], "left": {}}},
+    {"lanes": {"right": ["x"], "left": []}},
+])
+def test_timeline_key_shape(timeline):
+    seq = _example()
+    seq["timeline"] = timeline
+    with pytest.raises(sq.SequenceError, match="timeline"):
+        sq.validate_sequence(seq)
+    seq["timeline"] = {"lanes": {"right": [{"id": "a"}], "left": []}}
+    sq.validate_sequence(seq)                       # right shape: fine
+    del seq["timeline"]
+    sq.validate_sequence(seq)                       # files without it still validate

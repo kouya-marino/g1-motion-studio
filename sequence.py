@@ -37,9 +37,13 @@ def make_step(name: str, kind: str, duration: float, traj: Dict[str, np.ndarray]
         "hand_end": {s: float(hand_end[s]) for s in config.SIDES},
         "traj": {s: [_r(q) for q in np.asarray(traj[s])] for s in config.SIDES},
     }
+    if arm is not None:
+        step["arm"] = arm                       # "left", "right" or "both" (arms that move)
     if kind == "line":
-        step["arm"] = arm
-        step["target"] = {"pos": _r(target["pos"]), "wxyz": _r(target["wxyz"])}
+        if arm == "both":
+            step["target"] = {s: {"pos": _r(target[s]["pos"]), "wxyz": _r(target[s]["wxyz"])} for s in config.SIDES}
+        else:
+            step["target"] = {"pos": _r(target["pos"]), "wxyz": _r(target["wxyz"])}
     return step
 
 
@@ -75,6 +79,16 @@ def _vec7(v, where: str) -> np.ndarray:
     return a
 
 
+def _check_timeline_shape(tl) -> None:
+    """The editable source (editor timeline): only its shape is checked; the steps are what plays."""
+    lanes = tl.get("lanes") if isinstance(tl, dict) else None
+    if not isinstance(lanes, dict) or not all(isinstance(lanes.get(s), list) for s in config.SIDES):
+        raise SequenceError("timeline must be {lanes: {right: [...], left: [...]}}")
+    for s in config.SIDES:
+        if not all(isinstance(b, dict) for b in lanes[s]):
+            raise SequenceError(f"timeline.lanes.{s}: every block must be an object")
+
+
 def validate_sequence(src) -> dict:
     """Validate a sequence (path or dict) and return it as a dict. Raises SequenceError."""
     if isinstance(src, str):
@@ -102,6 +116,8 @@ def validate_sequence(src) -> dict:
         raise SequenceError("home must have left and right")
     for s in config.SIDES:
         _vec7(home.get(s), f"home.{s}")
+    if "timeline" in seq:
+        _check_timeline_shape(seq["timeline"])
     steps = seq.get("steps")
     if not isinstance(steps, list) or not steps:
         raise SequenceError("the sequence has no steps")
@@ -118,12 +134,20 @@ def validate_sequence(src) -> dict:
         dur = st.get("duration")
         if not isinstance(dur, (int, float)) or not math.isfinite(dur) or dur <= 0:
             raise SequenceError(f"{where}: duration must be > 0 s, got {dur!r}")
+        if st.get("arm") is not None and st["arm"] not in config.SIDES + ("both",):
+            raise SequenceError(f"{where}: arm must be 'left', 'right' or 'both'")
         if st["type"] == "line":
-            if st.get("arm") not in config.SIDES:
-                raise SequenceError(f"{where}: a line step needs arm 'left' or 'right'")
+            if st.get("arm") not in config.SIDES + ("both",):
+                raise SequenceError(f"{where}: a line step needs arm 'left', 'right' or 'both'")
+
+            def _ok(t):
+                return isinstance(t, dict) and len(t.get("pos", [])) == 3 and len(t.get("wxyz", [])) == 4
             tg = st.get("target")
-            if not (isinstance(tg, dict) and len(tg.get("pos", [])) == 3 and len(tg.get("wxyz", [])) == 4):
-                raise SequenceError(f"{where}: a line step needs target {{pos: [x,y,z], wxyz: [w,x,y,z]}}")
+            good = (all(_ok(tg.get(s)) for s in config.SIDES) if st["arm"] == "both" and isinstance(tg, dict)
+                    else _ok(tg))
+            if not good:
+                raise SequenceError(f"{where}: a line step needs target {{pos: [x,y,z], wxyz: [w,x,y,z]}}"
+                                    + (" for each hand" if st["arm"] == "both" else ""))
         for key in ("hand_start", "hand_end"):
             h = st.get(key)
             if not isinstance(h, dict):

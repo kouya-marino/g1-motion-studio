@@ -1,0 +1,116 @@
+<!doctype html>
+<html><head><meta charset="utf-8">
+<style>
+html,body{margin:0;background:#1e1e1e;color:#ddd;font:11px sans-serif;overflow:hidden}
+svg{display:block;width:100%;user-select:none;touch-action:none}
+text{fill:#fff;pointer-events:none}
+.tick{stroke:#555}.lbl{fill:#999}
+.blk{cursor:grab}
+</style></head><body>
+<svg id="s" height="130"></svg>
+<script>
+const PORT = {{PORT}};
+const host = parent.location.hostname || location.hostname;
+const base = `http://${host}:${PORT}`;
+const NS = 'http://www.w3.org/2000/svg';
+const COLORS = {right: '#d9534f', left: '#3b7dd8'};
+const LEFT = 44, RULER = 20, LANE_H = 36, GAP = 6, EDGE = 6;
+const svg = document.getElementById('s');
+let state = null, playhead = null, drag = null;
+
+const el = (n, a, p) => { const e = document.createElementNS(NS, n);
+  for (const k in a) e.setAttribute(k, a[k]); (p || svg).appendChild(e); return e; };
+const width = () => svg.clientWidth || 600;
+const span = () => (state ? state.total : 1) + 2;
+const px = t => LEFT + t / span() * (width() - LEFT - 8);
+const toT = x => (x - LEFT) / (width() - LEFT - 8) * span();
+const snap = v => { const g = state.grid || 0.1; return Math.round(v / g) * g; };
+const r2 = v => Math.round(v * 1000) / 1000;
+const laneY = i => RULER + i * (LANE_H + GAP);
+const post = body => fetch(base + '/edit', {method: 'POST',
+  headers: {'Content-Type': 'application/json'}, body: JSON.stringify(body)}).catch(() => {});
+
+function neighbours(lane, id) {
+  const list = state.lanes[lane].filter(b => b.id !== id).sort((a, b) => a.start - b.start);
+  return list;
+}
+
+function render() {
+  svg.replaceChildren();
+  if (!state) { el('text', {x: 8, y: 20, class: 'lbl'}).textContent = 'waiting for editor...'; return; }
+  for (let t = 0; t <= span() + 1e-9; t += 1) {
+    el('line', {x1: px(t), x2: px(t), y1: RULER - 5, y2: RULER, class: 'tick'});
+    const tx = el('text', {x: px(t) + 2, y: 11, class: 'lbl'}); tx.textContent = t + 's';
+  }
+  ['right', 'left'].forEach((lane, i) => {
+    const y = laneY(i);
+    el('rect', {x: LEFT, y, width: width() - LEFT - 8, height: LANE_H, fill: '#2a2a2a'});
+    const l = el('text', {x: 6, y: y + LANE_H / 2 + 4, class: 'lbl'}); l.textContent = lane === 'right' ? 'Right' : 'Left';
+    for (const b of state.lanes[lane] || []) {
+      const d = drag && drag.id === b.id ? drag : null;
+      const s = d ? d.start : b.start, dur = d ? d.duration : b.duration;
+      const g = el('g', {class: 'blk'});
+      const r = el('rect', {x: px(s), y: y + 2, width: Math.max(2, px(s + dur) - px(s)), height: LANE_H - 4,
+        rx: 3, fill: COLORS[lane], stroke: state.selected === b.id ? '#ffc107' : 'none', 'stroke-width': 3}, g);
+      const t = el('text', {x: px(s) + 4, y: y + LANE_H / 2 + 4}, g); t.textContent = b.name;
+      r.addEventListener('pointerdown', e => down(e, lane, b, r));
+      r.addEventListener('pointermove', e => { if (drag) return; const rel = e.clientX - r.getBoundingClientRect().left;
+        r.style.cursor = (!drag && (rel <= EDGE || rel >= r.getBoundingClientRect().width - EDGE)) ? 'ew-resize' : 'grab'; });
+      if (d) { const rd = el('text', {x: Math.min(px(s), width() - 140), y: y - 1, fill: '#fff'});
+        rd.textContent = `start ${r2(s).toFixed(1)}s  dur ${r2(dur).toFixed(1)}s`;
+        rd.style.fill = '#ffc107'; }
+    }
+  });
+  if (playhead != null) el('line', {x1: px(playhead), x2: px(playhead), y1: 0, y2: laneY(2), stroke: '#2ecc71', 'stroke-width': 2});
+}
+
+function down(e, lane, b, r) {
+  const rect = r.getBoundingClientRect(), rel = e.clientX - rect.left;
+  const mode = rel <= EDGE ? 'l' : rel >= rect.width - EDGE ? 'r' : 'move';
+  drag = {id: b.id, lane, mode, x0: e.clientX, s0: b.start, d0: b.duration,
+          start: b.start, duration: b.duration, moved: false};
+  svg.setPointerCapture(e.pointerId);  // svg is never re-rendered, so capture survives
+}
+
+function move(e) {
+  if (!drag) return;
+  if (Math.abs(e.clientX - drag.x0) > 3) drag.moved = true;
+  if (!drag.moved) return;
+  const dt = (e.clientX - drag.x0) / (width() - LEFT - 8) * span();
+  const others = neighbours(drag.lane, drag.id), min = state.min || 0.2;
+  const end0 = drag.s0 + drag.d0;
+  // nearest neighbour end before / start after this block's original position
+  const prevEnd = Math.max(0, ...others.filter(o => o.start + o.duration <= drag.s0 + 1e-9).map(o => o.start + o.duration));
+  const nextStart = Math.min(Infinity, ...others.filter(o => o.start >= end0 - 1e-9).map(o => o.start));
+  let s = drag.s0, d = drag.d0;
+  if (drag.mode === 'move') {
+    s = snap(drag.s0 + dt); s = Math.max(prevEnd, Math.min(s, nextStart - d));
+    if (nextStart - prevEnd < d) s = drag.s0;
+  } else if (drag.mode === 'l') {
+    s = snap(drag.s0 + dt); s = Math.max(prevEnd, Math.min(s, end0 - min)); d = end0 - s;
+  } else {
+    let e2 = snap(end0 + dt); e2 = Math.min(nextStart, Math.max(e2, drag.s0 + min)); d = e2 - drag.s0;
+  }
+  drag.start = r2(s); drag.duration = r2(d);
+  render();
+}
+
+function up(e) {
+  if (!drag) return;
+  const d = drag; drag = null;
+  if (!d.moved) post({op: 'select', id: d.id});
+  else post({op: 'set_times', id: d.id, start: d.start, duration: d.duration});
+  render();
+}
+
+function connect() {
+  const es = new EventSource(base + '/events');
+  es.addEventListener('state', m => { if (drag) return; state = JSON.parse(m.data); render(); });
+  es.addEventListener('playhead', m => { playhead = JSON.parse(m.data).t; if (!drag) render(); });
+  es.onerror = () => { es.close(); setTimeout(connect, 2000); };
+}
+svg.addEventListener('pointermove', move); svg.addEventListener('pointerup', up);
+svg.addEventListener('pointercancel', () => { drag = null; render(); });
+window.addEventListener('resize', render);
+render(); connect();
+</script></body></html>
