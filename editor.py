@@ -31,6 +31,7 @@ import g1_core as gc
 import sequence as sq
 import timeline as tlm
 from timeline import StepError
+from timeline_web import TimelineServer
 
 SAFE_NAME = re.compile(r"^[A-Za-z0-9_\-]{1,64}$")
 APPROACH_DIRS = ("front", "above", "side")
@@ -584,6 +585,15 @@ class EditorApp:
         self.side = "right"
         self._syncing = False
         self._playing = False
+        self.sel: Optional[str] = None           # id of the selected timeline block
+        self._seen_tl = self.studio.tl           # the editor pose follows an edit when tl changes
+        self._lane_sliders: Dict[str, object] = {}
+        self._lane_shape = None                  # (blocks per lane, total) the sliders were built for
+        self._slider_pending: Dict[str, tuple] = {}
+        self._slider_timer: Optional[threading.Timer] = None
+        # the draggable timeline page (iframe in the Sequence tab); edits come back through _on_timeline_edit
+        self.timeline_server = TimelineServer(config.EDITOR_HOST, config.TIMELINE_PORT, self._on_timeline_edit)
+        self.timeline_server.start()
 
         self.server = viser.ViserServer(host=host, port=port, label="G1 Motion Studio")
         # floor at the real standing height; origin = pelvis, with axes and a height dimension
@@ -635,17 +645,18 @@ class EditorApp:
         self.server.on_client_connect(self._on_client)
         self.server.on_client_disconnect(self._on_client_gone)
         self.robot_log: List[str] = []
-        self._edit = None                        # (step index, side) of the point being dragged
+        self._edit = None                        # id of the block whose end point is being dragged
         self._edit_gizmo = None
         self._seq_nodes = []
         self.runner = RobotRunner(self._robot_line, on_state=self._show_robot)
         # _show_robot runs on the runner's pump thread: own pinocchio Data, so it never races the
         # IK/FK of GUI callbacks that use arm.data
         self._view_data = {s: self.studio.arms[s].model.createData() for s in config.SIDES}
-        self._sig_cache = None                   # (intents list, home dict, json of both)
+        self._sig_cache = None                   # (timeline, json of its compiled sequence)
         self._robot_view = False                 # 3D model shows the real robot (run or live view)
         self._build_gui()
         self._update_standing_com()
+        self._changed()
         self._refresh(move_gizmo=True)
 
     @staticmethod
@@ -682,23 +693,24 @@ class EditorApp:
             self.do_lift = g.add_checkbox("Lift after grasp", True, hint="Off: the pick ends holding at the grasp")
             self.pick_arm = g.add_dropdown("Pick with", ["auto", "right", "left"],
                                            hint="auto: the arm on the ball's side first")
-            self.replace_seq = g.add_checkbox("Replace sequence", True, hint="Off: add the pick after the current steps")
+            self.replace_seq = g.add_checkbox("Replace sequence", True, hint="Off: add the pick at the end of the arm's lane")
             self.plan_btn = g.add_button("Plan pick at ball", color="green")
             with g.add_folder("Move the hand"):
                 self.arm_dd = g.add_dropdown("Arm", list(config.SIDES), initial_value=self.side)
                 self.xyz = g.add_vector3("Hand xyz (m)", (0.3, -0.2, 0.1), step=0.01)
                 self.move_btn = g.add_button("Move hand to xyz")
                 self.take_pose_btn = g.add_button("Take robot's arm pose",
-                                                  hint="Read G1's real arms (read-only); then Add step")
+                                                  hint="Read G1's real arms (read-only); then Add move")
                 self.hand_sliders = {s: g.add_slider(f"{s} hand (1 open, 0 closed)", 0.0, 1.0, 0.05, 1.0)
                                      for s in config.SIDES}
-            with g.add_folder("Add step"):
-                self.step_name = g.add_text("Name", "step")
+            with g.add_folder("Add move"):
+                self.step_name = g.add_text("Name", "move")
+                self.step_arms = g.add_dropdown("Arms", ["right", "left", "both"],
+                                                hint="A block at the end of the arm's lane; both: one block per "
+                                                     "lane, starting together. The other arm holds.")
                 self.step_kind = g.add_dropdown("Motion", ["joint (fast)", "line (precise)"])
-                self.step_arms = g.add_dropdown("Arms that move", list(ARM_CHOICES),
-                                                hint="The other arm holds where it was")
                 self.step_dur = g.add_number("Duration (s)", 1.0, min=0.2, max=30.0, step=0.1)
-                self.add_btn = g.add_button("Add step")
+                self.add_btn = g.add_button("Add move")
             with g.add_folder("Advanced", expand_by_default=False):
                 self.sliders = []
                 for i, suffix in enumerate(config.ARM_JOINT_SUFFIXES):
@@ -710,25 +722,24 @@ class EditorApp:
 
         # ── Sequence: what the robot will do ──
         with tabs.add_tab("Sequence"):
-            self.steps_box = g.add_folder("Steps")
-            with self.steps_box:
-                self.step_list = g.add_markdown("_no steps_")     # total + legend; rows follow
-            self._row_handles = []
+            self.tl_html = g.add_html(self.timeline_server.iframe_html())
+            self.lanes_box = g.add_folder("Lane sliders")
+            with self.lanes_box:
+                self.lanes_md = g.add_markdown("_no blocks_")
             self.play_btn = g.add_button("Play preview")
-            with g.add_folder("Selected step"):
-                g.add_markdown("Select here or **click a point in 3D**.")
-                self.step_sel = g.add_dropdown("Step", ["(none)"])
-                self.card_arms = g.add_dropdown("Arms that move", list(ARM_CHOICES),
-                                                hint="Joint steps only; the other arm holds")
-                self.card_dur = g.add_number("Duration (s)", 1.0, min=0.2, max=30.0, step=0.1)
-                self.card_dur_btn = g.add_button("Set duration")
-                self.card_hand = {s: g.add_dropdown(f"{s} hand at end", ["open", "closed"]) for s in config.SIDES}
-                self.card_up = g.add_button("↑ earlier")
-                self.card_down = g.add_button("↓ later")
+            self.undo_btn = g.add_button("Undo", hint=f"Last {config.UNDO_DEPTH} timeline edits")
+            self.redo_btn = g.add_button("Redo")
+            with g.add_folder("Selected block"):
+                self.card_md = g.add_markdown(self.CARD_NONE)
+                self.card_start = g.add_number("Start (s)", 0.0, min=0.0, max=600.0, step=0.1)
+                self.card_dur = g.add_number("Duration (s)", 1.0, min=0.2, max=60.0, step=0.1)
+                self.card_set = g.add_button("Set", hint="Apply Start and Duration (0.1 s grid)")
+                self.card_hand = g.add_dropdown("Hand at end", ["open", "closed"])
                 self.card_drag = g.add_button("Drag its point in 3D")
-                self.card_merge = g.add_button("Merge with next (both arms at once)",
-                                               hint="For two steps of different arms, e.g. right then left")
-                self.card_del = g.add_button("Delete step", color="red")
+                self.card_take = g.add_button("Take robot's arm pose",
+                                              hint="Read G1's real arm (read-only): this block then ends there "
+                                                   "(as a joint move)")
+                self.card_del = g.add_button("Delete", color="red")
             with g.add_folder("Home (start pose)"):
                 self.home_md = g.add_markdown("Home: **standing pose** (default)")
                 self.pose_btn = g.add_button("Use robot pose")
@@ -738,6 +749,7 @@ class EditorApp:
                 self.save_btn = g.add_button("Save", hint="Asks before overwriting an existing file")
                 self.file_pick = g.add_dropdown("Saved sequences", self._file_options())
                 self.load_btn = g.add_button("Load selected")
+                self.del_file_btn = g.add_button("Delete selected", hint="Asks first; removes the file")
                 self.files_btn = g.add_button("Refresh list")
 
         # ── Robot: play it on G1 ──
@@ -782,24 +794,21 @@ class EditorApp:
         self.ball.on_update(lambda _: self._on_ball())
         self.pick_xyz.on_update(lambda _: self._on_pick_xyz())
         self.play_btn.on_click(lambda _: self._on_play())
-        # step card
-        self.step_sel.on_update(lambda _: self._on_step_selected())
-        self.card_dur_btn.on_click(lambda _: self._card(lambda i: self.studio.set_duration(i, float(self.card_dur.value)),
-                                                       "duration set"))
-        for s, dd in self.card_hand.items():
-            dd.on_update(lambda _, s=s: self._on_card_hand(s))
-        self.card_arms.on_update(lambda _: self._on_card_arms())
-        self.card_up.on_click(lambda _: self._card(lambda i: self.studio.move(i, -1), "moved earlier", -1))
-        self.card_down.on_click(lambda _: self._card(lambda i: self.studio.move(i, 1), "moved later", 1))
-        self.card_del.on_click(lambda _: self._card(self.studio.delete, "step deleted", None))
+        self.undo_btn.on_click(lambda _: self._guard(self._on_undo, None))
+        self.redo_btn.on_click(lambda _: self._guard(self._on_redo, None))
+        # block card
+        self.card_set.on_click(lambda _: self._guard(self._on_card_set, None))
+        self.card_hand.on_update(lambda ev: ev.client is not None and self._guard(self._on_card_hand, None))
         self.card_drag.on_click(lambda _: self._on_card_drag())
-        self.card_merge.on_click(lambda _: self._card(self.studio.merge_with_next, "merged: both arms move together"))
+        self.card_take.on_click(lambda _: self._on_card_take())
+        self.card_del.on_click(lambda _: self._guard(self._on_card_delete, None))
         # home
         self.home_btn.on_click(lambda _: self._guard(lambda: self._set_home(self.q, "editor pose"), None))
         self.home_reset_btn.on_click(lambda _: self._guard(
             lambda: self._set_home(config.HOME, "standing pose (default)"), None))
         self.save_btn.on_click(lambda ev: self._on_save(ev.client))
         self.load_btn.on_click(lambda _: self._guard(self._on_load, None))
+        self.del_file_btn.on_click(lambda ev: self._on_delete_saved(ev.client))
         self.files_btn.on_click(lambda _: self._refresh_files())
         self.pose_btn.on_click(lambda _: self._on_robot_pose())
         self.take_pose_btn.on_click(lambda _: self._on_take_robot_pose())
@@ -932,12 +941,13 @@ class EditorApp:
                 self._say("arms back to home")
             return
         if which == "New sequence":
-            n = len(self.studio.intents)
+            n = len(self.studio.tl.blocks())
             if n == 0:
                 self._say("the sequence is already empty")
                 return
             with client.gui.add_modal("New sequence?") as modal:
-                client.gui.add_markdown(f"Clear all **{n} steps**? Home, ball and file name stay. "
+                client.gui.add_markdown(f"Clear all **{n} blocks**? Home, ball and file name stay (Undo brings "
+                                        "them back). "
                                         "Not saved changes are lost.")
                 yes = client.gui.add_button("Clear", color="red")
                 no = client.gui.add_button("Cancel")
@@ -946,95 +956,98 @@ class EditorApp:
                 def _(_ev):
                     modal.close()
                     with self.lock:
-                        self._end_point_edit()
+                        if self._playing:
+                            self._say("preview is playing")
+                            return
                         self.studio.clear()
-                        self.q = _copy_q(self.studio.home)
-                        self._refresh(move_gizmo=True)
-                        self._refresh_list()
-                        self._select(None)
-                        self._say("new sequence: no steps")
+                        self.sel = None
+                        self._changed()
+                        self._say("new sequence: no blocks")
 
                 @no.on_click
                 def _(_ev):
                     modal.close()
 
-    # ── step card ──
-    def _selected(self) -> Optional[int]:
-        v = self.step_sel.value
-        if not v or v == "(none)":
+    # ── selected block card ──
+    CARD_NONE = "_No block selected: click one in the timeline above or its point in 3D._"
+
+    def _sel_block(self) -> Optional[tlm.Block]:
+        if self.sel is None:
             return None
         try:
-            i = int(v.split(".", 1)[0]) - 1
-        except ValueError:
+            return self.studio.tl.find(self.sel)
+        except StepError:
             return None
-        return i if 0 <= i < len(self.studio.intents) else None
 
-    def _card(self, fn, ok_msg: str, follow: Optional[int] = 0):
-        """Apply fn(selected index); `follow` moves the selection with the step (None clears it)."""
-        i = self._selected()
-        if i is None:
-            self._say("select a step first (dropdown or click its point in 3D)")
-            return
-        self._guard(lambda: fn(i), ok_msg)
-        if follow is None or not self.studio.intents:
-            self._select(None)
-        else:
-            self._select(min(max(i + follow, 0), len(self.studio.intents) - 1))
+    def _need_sel(self) -> tlm.Block:
+        b = self._sel_block()
+        if b is None:
+            raise StepError("select a block first (click it in the timeline or its point in 3D)")
+        return b
 
-    def _select(self, index: Optional[int]):
-        self._syncing_card = True
-        try:
-            opts = self._step_options()
-            self.step_sel.options = opts
-            self.step_sel.value = opts[index + 1] if index is not None and index + 1 < len(opts) else "(none)"
-        finally:
-            self._syncing_card = False
-        self._on_step_selected()
+    @staticmethod
+    def _span(b: tlm.Block) -> str:
+        return f"{b.start:.1f}–{b.start + b.duration:.1f} s"
 
-    def _step_options(self):
-        return ["(none)"] + [f"{i}. {it.name}" for i, it in enumerate(self.studio.intents, start=1)]
+    def _on_card_set(self):
+        b = self._need_sel()
+        self.studio.set_times(b.id, float(self.card_start.value), float(self.card_dur.value))
+        b = self.studio.tl.find(b.id)
+        self._say(f"'{b.name}' ({b.side}): {self._span(b)}")
 
-    def _on_step_selected(self):
-        i = self._selected()
-        if i is None:
-            return
-        it = self.studio.intents[i]
-        self._syncing_card = True
-        try:
-            self.card_arms.value = it.arm or "both"
-            self.card_dur.value = float(it.duration)
-            for s, dd in self.card_hand.items():
-                dd.value = "open" if it.hand_end[s] >= 0.5 else "closed"
-        finally:
-            self._syncing_card = False
+    def _on_card_hand(self):
+        b = self._need_sel()
+        value = 1.0 if self.card_hand.value == "open" else 0.0
+        self.studio.set_hand_end(b.id, value)
+        self._say(f"'{b.name}' ({b.side}): hand {self.card_hand.value} at the end")
 
-    def _on_card_hand(self, side: str):
-        if getattr(self, "_syncing_card", False):
-            return
-        i = self._selected()
-        if i is None:
-            return
-        value = 1.0 if self.card_hand[side].value == "open" else 0.0
-        self._guard(lambda: self.studio.set_hand_end(i, side, value), f"{side} hand at end of step {i + 1}: "
-                                                                        f"{self.card_hand[side].value}")
-
-    def _on_card_arms(self):
-        if getattr(self, "_syncing_card", False):
-            return
-        i = self._selected()
-        if i is None:
-            return
-        arm = self.card_arms.value
-        self._guard(lambda: self.studio.set_arm(i, arm), f"step {i + 1} moves: {arm}")
-        self._on_step_selected()                 # shows the real value if it was refused
+    def _on_card_delete(self):
+        b = self._need_sel()
+        self.studio.delete(b.id)
+        self.sel = None
+        self._say(f"deleted '{b.name}' ({b.side}); the arm holds there instead")
 
     def _on_card_drag(self):
-        i = self._selected()
-        if i is None:
-            self._say("select a step first")
+        b = self._sel_block()
+        if b is None:
+            self._say("select a block first")
             return
-        moved = self.studio.moved_sides(self.studio.intents[i]) or [self.side]
-        self._on_point_click(i, moved[0])
+        self._on_point_click(b.id)
+
+    def _on_card_take(self):
+        """The selected block ends at G1's measured arm pose (its own arm; it becomes a joint move)."""
+        b = self._sel_block()
+        if b is None:
+            self._say("select a block first")
+            return
+        bid = b.id
+
+        def done(pose, out):
+            if self.live_view.value:
+                self._on_live_view()             # reading the pose replaced the live view
+            if not pose:
+                self._say("could not read the robot pose: " + (out[-1] if out else "no output"))
+                return
+            with self.lock:
+                try:
+                    blk = self.studio.tl.find(bid)
+                    self.studio.set_block_pose(bid, np.array(pose[blk.side], dtype=float))
+                    self.sel = bid
+                    self._say(f"'{blk.name}' now ends at G1's measured {blk.side} arm pose")
+                except StepError as e:
+                    self._say(f"robot pose read, but: {e}")
+                self._changed()
+        try:
+            self.runner.read_pose(self.iface.value.strip() or "eth0", done)
+            self._say("reading the robot's arm pose ...")
+        except StepError as e:
+            self._say(str(e))
+
+    def _on_undo(self):
+        self._say("undone" if self.studio.undo() else "nothing to undo")
+
+    def _on_redo(self):
+        self._say("redone" if self.studio.redo() else "nothing to redo")
 
     def _set_home(self, q, label: str):
         self.studio.set_home(q)
@@ -1057,7 +1070,7 @@ class EditorApp:
                     self._say(ok_msg)
             except (StepError, sq.SequenceError) as e:
                 self._say(str(e))
-            self._refresh_list()
+            self._changed()
 
     def _legs_into(self, q_full: np.ndarray, legs: Optional[Dict[str, List[float]]] = None) -> None:
         legs = legs or config.STANDING_LEGS
@@ -1106,81 +1119,183 @@ class EditorApp:
             self._say(f"collision: {hit}")
 
     PATH_COLOR = {"right": (255, 140, 0), "left": (0, 170, 200)}
+    LANE_COLOR = {"right": (217, 83, 79), "left": (59, 125, 216)}      # as in the timeline page
 
-    def _refresh_list(self, keep_edit: bool = False):
+    # ── timeline: one refresh after every Studio change ──
+    def _changed(self, keep_edit: bool = False) -> None:
+        """After any Studio change (applied or refused) or a new selection: the timeline page, lane
+        sliders, block card, 3D block points and the dry-run state show the Studio as it is now. When
+        the timeline itself changed, the editor pose = the end of the selected block (else the end)."""
+        if self._sel_block() is None:
+            self.sel = None
         if not keep_edit:
-            self._end_point_edit()               # step indices may have changed: (index, side) is stale
+            self._end_point_edit()
+        self._publish()
+        self._refresh_lanes()
+        self._refresh_card()
+        self._draw_blocks()
         self._invalidate_dry()
-        lines = []
+        if self.studio.tl is not self._seen_tl:
+            self._seen_tl = self.studio.tl
+            if not self._playing:
+                b = self._sel_block()
+                t = b.start + b.duration if b is not None else self.studio.total_time()
+                self.q, self.hands = self.studio.pose_at(t)
+                for s, sl in self.hand_sliders.items():
+                    sl.value = round(float(self.hands[s]), 2)
+                self._refresh(move_gizmo=True)
+
+    def _tl_state(self) -> dict:
+        tl = self.studio.tl
+        return {"total": round(tl.total_time(), 6), "selected": self.sel, "grid": config.TIMELINE_GRID,
+                "min": config.TIMELINE_MIN_DURATION,
+                "lanes": {s: [{"id": b.id, "name": b.name, "kind": b.kind, "start": float(b.start),
+                               "duration": float(b.duration)}
+                              for b in sorted(tl.lanes[s], key=lambda b: b.i0)] for s in config.SIDES}}
+
+    def _publish(self) -> None:
+        self.timeline_server.publish(self._tl_state())
+
+    def _on_timeline_edit(self, body: dict) -> None:
+        """A request from the timeline page (worker thread). Applied and checked like any edit; the state
+        is published afterwards either way, so a refused drag snaps back on the page."""
+        with self.lock:
+            try:
+                if self._playing:
+                    raise StepError("preview is playing")
+                op = body.get("op")
+                b = self.studio.tl.find(str(body.get("id")))
+                if op == "select":
+                    self.sel = b.id
+                    self._say(f"selected '{b.name}' ({b.side}, {self._span(b)})")
+                elif op == "set_times":
+                    self.studio.set_times(b.id, float(body["start"]), float(body["duration"]))
+                    self.sel = b.id
+                    b = self.studio.tl.find(b.id)
+                    self._say(f"'{b.name}' ({b.side}): {self._span(b)}")
+                else:
+                    raise StepError(f"unknown timeline edit {op!r}")
+            except StepError as e:
+                self._say(str(e))
+            except (KeyError, TypeError, ValueError) as e:
+                self._say(f"bad timeline edit: {e!r}")
+            self._changed()
+
+    def _lane_values(self, side: str) -> tuple:
+        return tuple(v for b in sorted(self.studio.tl.lanes[side], key=lambda b: b.i0)
+                     for v in (round(b.start, 3), round(b.start + b.duration, 3)))
+
+    def _refresh_lanes(self) -> None:
+        """Per lane a multi-handle slider (each block's start and end); rebuilt when the block count or
+        the total time changes, else its handles are just set (that also resets a refused slide)."""
+        total = self.studio.total_time()
+        shape = (tuple(len(self.studio.tl.lanes[s]) for s in config.SIDES), round(total, 6))
+        if shape != self._lane_shape:
+            self._lane_shape = shape
+            for h in self._lane_sliders.values():
+                h.remove()
+            self._lane_sliders = {}
+            with self.lanes_box:
+                for s in ("right", "left"):      # same order as the timeline page
+                    vals = self._lane_values(s)
+                    if not vals:
+                        continue
+                    sl = self.server.gui.add_multi_slider(f"{s.capitalize()} lane", 0.0, round(total + 2.0, 3),
+                                                          config.TIMELINE_GRID, vals, min_range=0)
+                    sl.on_update(lambda ev, s=s: self._on_lane_slider(ev, s))
+                    self._lane_sliders[s] = sl
+        else:
+            for s, sl in self._lane_sliders.items():
+                vals = self._lane_values(s)
+                if tuple(sl.value) != vals:
+                    sl.value = vals              # callbacks see client None: ignored
+        n = {s: len(self.studio.tl.lanes[s]) for s in config.SIDES}
+        self.lanes_md.content = (f"Total **{total:.1f} s** · right {n['right']}, left {n['left']} blocks · "
+                                 "slide a handle = move that block edge") if any(n.values()) else "_no blocks_"
+
+    def _on_lane_slider(self, ev, side: str) -> None:
+        """The slider streams values while a handle moves: apply once it rests (0.4 s)."""
+        if ev.client is None:                    # our own update
+            return
+        with self.lock:
+            self._slider_pending[side] = tuple(float(v) for v in ev.target.value)
+            if self._slider_timer is not None:
+                self._slider_timer.cancel()
+            self._slider_timer = threading.Timer(0.4, self._apply_lane_sliders)
+            self._slider_timer.daemon = True
+            self._slider_timer.start()
+
+    def _apply_lane_sliders(self) -> None:
+        with self.lock:
+            pending, self._slider_pending = self._slider_pending, {}
+            for side, vals in pending.items():
+                if self._playing:
+                    self._say("preview is playing")
+                    break
+                lane = sorted(self.studio.tl.lanes[side], key=lambda b: b.i0)
+                cur = self._lane_values(side)
+                if len(vals) != len(cur):        # the lane changed meanwhile
+                    continue
+                moved = [j for j in range(len(cur)) if abs(vals[j] - cur[j]) > 1e-6]
+                if not moved:
+                    continue
+                if len(moved) > 1:
+                    self._say("move one handle at a time")
+                    continue
+                j = moved[0]
+                b = lane[j // 2]
+                start, end = b.start, b.start + b.duration
+                if j % 2 == 0:
+                    start = vals[j]
+                else:
+                    end = vals[j]
+                try:
+                    self.studio.set_times(b.id, start, end - start)
+                    self.sel = b.id
+                    b = self.studio.tl.find(b.id)
+                    self._say(f"'{b.name}' ({b.side}): {self._span(b)}")
+                except StepError as e:
+                    self._say(str(e))
+            self._changed()
+
+    def _refresh_card(self) -> None:
+        b = self._sel_block()
+        for h in (self.card_start, self.card_dur, self.card_set, self.card_hand, self.card_drag,
+                  self.card_take, self.card_del):
+            h.disabled = b is None
+        if b is None:
+            self.card_md.content = self.CARD_NONE
+            return
+        kind = "joint move" if b.kind == "joint" else "straight hand line"
+        self.card_md.content = f"**{b.name}** · {b.side} lane · {kind} · {self._span(b)}"
+        self.card_start.value = round(float(b.start), 3)
+        self.card_dur.value = round(float(b.duration), 3)
+        self.card_hand.value = "open" if b.hand_end >= 0.5 else "closed"   # client None: ignored
+
+    def _draw_blocks(self) -> None:
+        """3D: each block's end point (red = right lane, blue = left; click = select and drag it) and the
+        hand paths."""
         for h in self._seq_nodes:
             h.remove()
         self._seq_nodes = []
-        used = set()
-        for i, it in enumerate(self.studio.intents, start=1):
-            hands = " ".join(f"{s[0].upper()}:{'open' if it.hand_end[s] >= 0.5 else 'closed'}" for s in config.SIDES)
-            arm = f", {it.arm or 'both'}"
-            pts = []
-            for s in self.studio.moved_sides(it):
-                used.add(s)
-                p = self.studio.hand_end(it, s)
-                xyz = f"({p[0]:.2f}, {p[1]:.2f}, {p[2]:.2f})"
-                pts.append(f"{s[0].upper()} {xyz}")
-                sc = self.server.scene
-                marker = sc.add_icosphere(f"/seq/{s}/p{i}", radius=0.014, color=self.PATH_COLOR[s], position=p)
-                marker.on_click(lambda _ev, i=i, s=s: self._on_point_click(i - 1, s))
-                self._seq_nodes.append(marker)
-                self._seq_nodes.append(sc.add_label(f"/seq/{s}/l{i}", f"{i} {it.name} {xyz}",
-                                                    position=p + np.array([0, 0, 0.02]), font_screen_scale=0.7))
-            where = f" → {', '.join(pts)}" if pts else ""
-            lines.append(f"{i}. **{it.name}** — {it.kind}{arm}, {it.duration:.1f} s, hands {hands}{where}")
-        for s in used:
-            path = self.studio.hand_path(s)
-            if len(path) >= 2:
-                self._seq_nodes.append(self.server.scene.add_spline_catmull_rom(
-                    f"/seq/{s}/path", path, thickness=0.004, color=self.PATH_COLOR[s]))
-        if hasattr(self, "step_sel"):
-            keep = self._selected()
-            self._syncing_card = True
-            try:
-                opts = self._step_options()
-                self.step_sel.options = opts
-                self.step_sel.value = opts[keep + 1] if keep is not None and keep + 1 < len(opts) else "(none)"
-            finally:
-                self._syncing_card = False
-            self._on_step_selected()                 # the card shows the step as it is now
-        self.step_list.content = (f"Total **{self.studio.total_time():.1f} s** · hand positions = palm centre, "
-                                  "pelvis frame (m): x forward, y left, z up") if lines else "_no steps_"
-        self._render_rows(lines)
-
-    def _render_rows(self, lines: List[str]) -> None:
-        """One row per step: its line plus Select / up / down / Merge down / Delete buttons."""
-        g = self.server.gui
-        for h in self._row_handles:
-            h.remove()
-        self._row_handles = []
-        with self.steps_box:
-            for i, line in enumerate(lines):
-                self._row_handles.append(g.add_markdown(line))
-                grp = g.add_button_group(f"#{i + 1}", ["Select", "↑", "↓", "Merge ↓", "Delete"])
-                grp.on_click(lambda ev, i=i: self._on_row(i, ev.target.value))
-                self._row_handles.append(grp)
-
-    def _on_row(self, i: int, action: str):
-        if action == "Select":
-            self._select(i)
-            self._say(f"step {i + 1} selected: edit it in Selected step below")
-        elif action == "↑":
-            self._guard(lambda: self.studio.move(i, -1), f"step {i + 1} moved earlier")
-            self._select(max(i - 1, 0) if self.studio.intents else None)
-        elif action == "↓":
-            self._guard(lambda: self.studio.move(i, 1), f"step {i + 1} moved later")
-            self._select(min(i + 1, len(self.studio.intents) - 1) if self.studio.intents else None)
-        elif action == "Merge ↓":
-            self._guard(lambda: self.studio.merge_with_next(i), f"steps {i + 1} and {i + 2} merged: both arms move together")
-            self._select(i if i < len(self.studio.intents) else None)
-        elif action == "Delete":
-            self._guard(lambda: self.studio.delete(i), f"step {i + 1} deleted")
-            self._select(None)
+        sc = self.server.scene
+        for b in self.studio.tl.blocks():
+            p = np.array(self.studio.point_pose(b.id).translation)
+            sel = b.id == self.sel
+            marker = sc.add_icosphere(f"/seq/{b.side}/p_{b.id}", radius=0.02 if sel else 0.014,
+                                      color=self.LANE_COLOR[b.side], position=p)
+            marker.on_click(lambda _ev, bid=b.id: self._on_point_click(bid))
+            self._seq_nodes.append(marker)
+            self._seq_nodes.append(sc.add_label(
+                f"/seq/{b.side}/l_{b.id}", f"{'▶ ' if sel else ''}{b.name} {b.side[0].upper()} "
+                f"{b.start + b.duration:.1f}s ({p[0]:.2f}, {p[1]:.2f}, {p[2]:.2f})",
+                position=p + np.array([0, 0, 0.02]), font_screen_scale=0.7))
+        for s in config.SIDES:
+            if self.studio.tl.lanes[s]:
+                path = self.studio.hand_path(s)
+                if len(path) >= 2:
+                    self._seq_nodes.append(sc.add_spline_catmull_rom(
+                        f"/seq/{s}/path", path, thickness=0.004, color=self.PATH_COLOR[s]))
 
     # ── callbacks ──
     def _on_arm(self):
@@ -1229,17 +1344,17 @@ class EditorApp:
                 self._say("moved")
 
     def _on_add(self):
-        name = self.step_name.value.strip() or f"step{len(self.studio.intents) + 1}"
-        dur = float(self.step_dur.value)
         arm = self.step_arms.value
-        if self.step_kind.value.startswith("joint"):
-            self.studio.add_joint_step(name, self.q, self.hands, dur, arm)
-        elif arm == "both":
-            targets = {s: self.studio.arms[s].fk(self.q[s]) for s in config.SIDES}
-            self.studio.add_line_step(name, "both", targets, self.hands, dur)
-        else:
-            self.studio.add_line_step(name, arm, self.studio.arms[arm].fk(self.q[arm]), self.hands, dur)
-        self._say(f"added '{name}' ({arm})")
+        sides = arms_of(arm)
+        kind = "joint" if self.step_kind.value.startswith("joint") else "line"
+        name = self.step_name.value.strip() or f"move{len(self.studio.tl.blocks()) + 1}"
+        q_end = {s: np.array(self.q[s], dtype=float) for s in sides}
+        targets = {s: pin.SE3(self.studio.arms[s].fk(self.q[s])) for s in sides}
+        ids = self.studio.add_move(arm, kind, name, float(self.step_dur.value), dict(self.hands),
+                                   q_end=q_end, targets=targets)
+        self.sel = ids[0]
+        b = self.studio.tl.find(ids[0])
+        self._say(f"added '{name}' ({arm}, {kind}) at {self._span(b)}")
 
     def _set_ball_label(self, p) -> None:
         """xyz next to the ball. Labels cannot change their text: adding one under the same name
@@ -1249,36 +1364,44 @@ class EditorApp:
                 "/pick_ball/label", f"ball  x {p[0]:+.3f}  y {p[1]:+.3f}  z {p[2]:+.3f} m",
                 position=(0.0, 0.0, -0.05), anchor="top-left", font_screen_scale=0.9)
 
-    # ── drag a step's point ──
-    def _on_point_click(self, index: int, side: str):
+    # ── drag a block's end point ──
+    def _on_point_click(self, block_id: str):
         if self._playing or self._robot_view:
             return
         with self.lock:
             self._end_point_edit()
-            pose = self.studio.point_pose(index, side)
-            self._edit = (index, side)
+            try:
+                b = self.studio.tl.find(block_id)
+            except StepError:
+                return                           # the block is gone (stale click)
+            pose = self.studio.point_pose(block_id)
+            self._edit = block_id
             self._edit_gizmo = self.server.scene.add_transform_controls(
                 "/edit_point", scale=0.1, position=pose.translation, wxyz=gc.wxyz_of(pose))
             self._edit_gizmo.on_drag_end(lambda _: self._on_point_dragged())
-            it = self.studio.intents[index]
-            self._select(index)
-            self._say(f"editing step {index + 1} ({it.name}, {side}): drag the point, release to re-plan")
+            self.sel = block_id
+            self._changed(keep_edit=True)
+            self._say(f"editing '{b.name}' ({b.side}, {self._span(b)}): drag the point, release to re-plan")
 
     def _on_point_dragged(self):
         with self.lock:
-            if self._edit is None:               # edit ended (step list changed) meanwhile
+            if self._edit is None:               # edit ended (timeline changed) meanwhile
                 return
-            index, side = self._edit
+            bid = self._edit
             target = gc.se3_from(self._edit_gizmo.position, self._edit_gizmo.wxyz)
             try:
-                self.studio.move_point(index, side, target)
+                self.studio.move_point(bid, target)
                 p = target.translation
-                self._say(f"step {index + 1} moved to ({p[0]:.2f}, {p[1]:.2f}, {p[2]:.2f}); later steps re-planned")
+                name = self.studio.tl.find(bid).name
+                self._say(f"'{name}' moved to ({p[0]:.2f}, {p[1]:.2f}, {p[2]:.2f}); later blocks re-planned")
             except StepError as e:
-                old = self.studio.point_pose(index, side)
-                self._edit_gizmo.position, self._edit_gizmo.wxyz = old.translation, gc.wxyz_of(old)
+                try:
+                    old = self.studio.point_pose(bid)
+                    self._edit_gizmo.position, self._edit_gizmo.wxyz = old.translation, gc.wxyz_of(old)
+                except StepError:
+                    pass
                 self._say(f"not moved: {e}")
-            self._refresh_list(keep_edit=True)
+            self._changed(keep_edit=True)
 
     def _end_point_edit(self):
         if self._edit_gizmo is not None:
@@ -1308,12 +1431,11 @@ class EditorApp:
     def _on_plan(self):
         obj = np.asarray(self.ball.position, dtype=float)
         self._say("planning ...")
-        side, approach = self.studio.plan_pick(obj, float(self.pick_dist.value), self._lift(),
-                                               replace=bool(self.replace_seq.value), arm=self.pick_arm.value)
+        side, approach, ids = self.studio.plan_pick(obj, float(self.pick_dist.value), self._lift(),
+                                                    replace=bool(self.replace_seq.value), arm=self.pick_arm.value)
+        self.sel = ids[0]
         self.side = side
         self.arm_dd.value = side
-        self.q, self.hands = self.studio.end_pose()
-        self._refresh(move_gizmo=True)
         self._say(f"planned: {side} arm from the {approach}, object ({obj[0]:.2f}, {obj[1]:.2f}, {obj[2]:.2f}); "
                   "Play preview to check")
 
@@ -1322,11 +1444,11 @@ class EditorApp:
         obj = np.asarray(self.pick_xyz.value, dtype=float)
         self.ball.position = obj
         self._set_ball_label(obj)
-        self.studio.add_pick(self.side, obj, rot, self.pick_dir.value,
-                             float(self.pick_dist.value), self._lift())
-        self.q, self.hands = self.studio.end_pose()
-        self._refresh(move_gizmo=True)
-        self._say("pick added (4 steps with lift)" if self._lift() > 0 else "pick added (3 steps, no lift)")
+        ids = self.studio.add_pick(self.side, obj, rot, self.pick_dir.value,
+                                   float(self.pick_dist.value), self._lift())
+        self.sel = ids[0]
+        self._say(f"pick added: {len(ids)} blocks in the {self.side} lane" +
+                  ("" if self._lift() > 0 else " (no lift)"))
 
     def _file_options(self) -> List[str]:
         return self.studio.saved_names() or ["(no saved sequences)"]
@@ -1351,7 +1473,7 @@ class EditorApp:
             return
         with client.gui.add_modal(f"Overwrite '{name}'?") as modal:
             client.gui.add_markdown(f"**{name}.json** already exists. Overwrite it with the current sequence "
-                                    f"({len(self.studio.intents)} steps)?")
+                                    f"({len(self.studio.tl.blocks())} blocks, {self.studio.total_time():.1f} s)?")
             yes = client.gui.add_button("Overwrite", color="red")
             no = client.gui.add_button("Cancel")
 
@@ -1370,41 +1492,76 @@ class EditorApp:
         if not name or name.startswith("("):
             raise StepError("no saved sequence to load")
         self.studio.load(name)
+        blocks = self.studio.tl.blocks()
+        self.sel = blocks[0].id if blocks else None
         self.file_name.value = name                  # Save then writes back to the same file (asks first)
         self.home_md.content = f"Home: **from {name}**"
-        self.q, self.hands = self.studio.end_pose()
-        self._refresh(move_gizmo=True)
-        self._say(f"loaded {name} ({len(self.studio.intents)} steps)")
+        self._say(f"loaded {name} ({len(blocks)} blocks, {self.studio.total_time():.1f} s)")
+
+    def _on_delete_saved(self, client):
+        """File → Delete selected: asks, then removes sequences/NAME.json (what is open stays open)."""
+        name = self.file_pick.value
+        if not name or name.startswith("("):
+            self._say("no saved sequence to delete")
+            return
+        with client.gui.add_modal(f"Delete '{name}'?") as modal:
+            client.gui.add_markdown(f"Delete '{name}'? This removes **sequences/{name}.json**.")
+            yes = client.gui.add_button("Delete", color="red")
+            no = client.gui.add_button("Cancel")
+
+            @yes.on_click
+            def _(_ev):
+                modal.close()
+                with self.lock:
+                    try:
+                        self.studio.delete_saved(name)
+                        self._say(f"deleted {name}")
+                    except StepError as e:
+                        self._say(str(e))
+                    self._refresh_files()
+
+            @no.on_click
+            def _(_ev):
+                modal.close()
+                self._say("not deleted")
 
     def _on_play(self):
-        if self._playing or not self.studio.intents:
+        if self._playing or not self.studio.tl.blocks():
             return
         threading.Thread(target=self._play, daemon=True).start()
 
-    def _animate(self, frames, duration: float):
-        """Show frames ({side: (n, 7)}) evenly over `duration` seconds in real time (frame k at k*dt)."""
+    def _animate(self, frames, duration: float, on_time=None):
+        """Show frames ({side: (n, 7)}) evenly over `duration` seconds in real time (frame k at k*dt);
+        on_time(t) is called about 20 times a second (and on the last frame)."""
         n = len(frames["left"])
         dt = duration / max(n - 1, 1)
         t0 = time.perf_counter()
+        last = -1.0
         for k in range(n):
             delay = t0 + k * dt - time.perf_counter()
             if delay > 0:
                 time.sleep(delay)
             self.q = {s: frames[s][k] for s in config.SIDES}
             self._refresh(move_gizmo=True)
+            now = time.perf_counter()
+            if on_time is not None and (now - last >= 0.05 or k == n - 1):
+                last = now
+                on_time(k * dt)
 
     def _play(self):
-        """Preview what the robot will do: start at home, play every step in real time, hold the end,
-        and (Return to start ticked) glide back to home like the player; then back to the edit pose."""
+        """Preview what the robot will do: start at home, play the timeline in real time (the playhead
+        moves on the timeline page), hold the end, and (Return to start ticked) glide back to home like
+        the player; then back to the edit pose."""
         self._playing = True
         saved = _copy_q(self.q)
-        home = _copy_q(self.studio.home)
+        tl = self.studio.tl
+        home = _copy_q(tl.home)
         try:
             self._say("preview: home")
             self._animate({s: np.tile(home[s], (2, 1)) for s in config.SIDES}, 1.0)
-            for it in list(self.studio.intents):
-                self._say(f"preview: {it.name}")
-                self._animate(sq.step_arrays(it.built), it.duration)
+            arms, _ = tlm.sample(tl)
+            self._say(f"preview: timeline ({tl.total_time():.1f} s)")
+            self._animate(arms, tl.total_time(), on_time=self.timeline_server.playhead)
             end = _copy_q(self.q)
             self._say("preview: hold")
             self._animate({s: np.tile(end[s], (2, 1)) for s in config.SIDES}, 1.0)
@@ -1415,10 +1572,11 @@ class EditorApp:
                 back = {s: gc.joint_traj(end[s], home[s], n) for s in config.SIDES}
                 hit, frac = self.studio.cc.check_traj(back)
                 if hit:
-                    warn = f"return to start collides at {frac:.0%}: {hit} (add a step back toward home)"
+                    warn = f"return to start collides at {frac:.0%}: {hit} (add a move back toward home)"
                 self._animate(back, config.MOVE_TO_START_S)
             self._say(warn or "preview done")
         finally:
+            self.timeline_server.playhead(None)
             self.q = saved
             self._refresh(move_gizmo=True)
             self._playing = False
@@ -1554,17 +1712,17 @@ class EditorApp:
         return "returns to start" if self.ret.value else "stays at the end"
 
     def _run_signature(self) -> str:
-        # Studio replaces (never mutates) its intents list and home dict on every change, so the
-        # dense-trajectory JSON is rebuilt only when they change, not on every keystroke/refresh.
-        intents, home = self.studio.intents, self.studio.home
+        # Studio replaces (never mutates) its timeline on every change (home included), so the compiled
+        # dense-trajectory JSON is rebuilt only when it changes, not on every keystroke/refresh.
+        tl = self.studio.tl
         c = self._sig_cache
-        if c is None or c[0] is not intents or c[1] is not home:
+        if c is None or c[0] is not tl:
             try:
                 seq = self.studio.to_sequence()
             except StepError:
                 return ""
-            c = self._sig_cache = (intents, home, json.dumps([seq["home"], seq["steps"]], sort_keys=True))
-        return c[2] + json.dumps(self._run_args())
+            c = self._sig_cache = (tl, json.dumps([seq["home"], seq["steps"]], sort_keys=True))
+        return c[1] + json.dumps(self._run_args())
 
     def _on_dry_run(self):
         try:
@@ -1645,12 +1803,13 @@ class EditorApp:
                 try:
                     self._set_home({s: np.array(pose[s]) for s in config.SIDES},
                                    "robot pose (" + time.strftime("%H:%M") + ")")
+                    self._changed()
                     self.q = _copy_q(self.studio.home)
                     self._refresh(move_gizmo=True)
-                    self._refresh_list()
                     self._say("home = robot's current arm pose")
                 except StepError as e:
                     self._say(f"robot pose read, but: {e}")
+                    self._changed()
         try:
             self.runner.read_pose(self.iface.value.strip() or "eth0", done)
             self._say("reading the robot's arm pose ...")
@@ -1672,9 +1831,9 @@ class EditorApp:
                 hit = self.studio.cc.check(self.q)
                 if hit:
                     self._say(f"robot pose taken, but it is within {config.COLLISION_MARGIN * 100:.0f} cm of the "
-                              f"body ({hit}): a step to it will be refused")
+                              f"body ({hit}): a move to it will be refused")
                 else:
-                    self._say("robot pose taken: press Add step (Arms that move: both, or one arm)")
+                    self._say("robot pose taken: press Add move (Arms: both, or one arm)")
         try:
             self.runner.read_pose(self.iface.value.strip() or "eth0", done)
             self._say("reading the robot's arm pose ...")
@@ -1689,6 +1848,7 @@ class EditorApp:
         finally:
             if self.runner.stop():          # nobody can watch a run once the editor is gone
                 print("editor exiting: stopped the robot run (arms released smoothly)")
+            self.timeline_server.stop()
 
 
 if __name__ == "__main__":
