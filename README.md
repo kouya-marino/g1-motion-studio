@@ -78,6 +78,27 @@ The editor can start `player.py` for you; the player still does every check and 
 7. **STOP** at any time releases the arms smoothly over 3 s (same as Ctrl+C). If the last browser
    disconnects (Wi-Fi drop, tab closed) or the editor exits, the run is stopped the same way.
 
+## Export for grasp (arm server sequence grasp)
+The arm server can grasp a bottle or a chips bag with a recorded arm path: it plays
+`<object>_<side>_approach`, does its own grasp from the approach's end pose, lifts, then plays
+`<object>_<side>_carry`. Record those paths here and export them (Sequence tab → File → **Export for grasp**):
+1. Build the path for ONE arm (only that arm may move) and press Save as usual.
+2. Choose **Object** (bottle / chips), **Side** (where the object is, seen from G1: right = right arm +
+   right hand) and **Role** (approach / carry); the panel shows the file name, e.g. `bottle_right_approach.json`.
+3. **Export for grasp** writes the current sequence (what Save writes) to `$G1_STACK/assets/grasp_sequences/`
+   (`GRASP_SEQUENCE_DIR` overrides). An existing file is replaced only with **Overwrite** ticked (it unticks
+   after each export). The status line shows the path and where the hand ends (pelvis frame), or every problem.
+
+Nothing is written unless all checks pass (`grasp_export.py`; the arm server repeats the first group at run time):
+- the arm server's checks: version 1, rate > 0, N x 7 trajectories, joint limits, ≤ 3 rad/s, steps join
+  (≤ 0.05 rad), the other arm still (≤ 0.02 rad), an approach ends with that hand open (≥ 0.9);
+- Motion Studio's checks: valid sequence file, speed per step, self-collision of both arms;
+- an approach ends in front of G1 (palm centre x ≥ 0.10 m) and on its side (right: y ≤ +0.05 m,
+  left: y ≥ −0.05 m), so it never reaches across the body.
+
+The file is the sequence plus `object`, `side`, `role`, `source` (the saved sequence it came from; null if
+never saved) and `exported` (time). It is written to a temporary file and renamed.
+
 ## Safety (always)
 - Run the player **inside tmux** (a Wi-Fi drop must not kill it mid-motion); keep the **Unitree remote in
   hand**; **1 m clear** around the arms.
