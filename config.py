@@ -69,7 +69,7 @@ TARGET_TYPES = ("ball", "bottle", "chips")
 TARGET_LABELS = {"ball": "Ball", "bottle": "Water bottle", "chips": "Chips"}
 TARGET_SIZES = {"ball": (0.05, 0.05, 0.05),             # the old picker ball, 5 cm
                 "bottle": (0.065, 0.065, 0.21),         # 500 ml bottle: cylinder 6.5 cm across, 21 cm tall
-                "chips": (0.05, 0.15, 0.22)}            # chips bag standing, facing G1: 15 x 22 x 5 cm
+                "chips": (0.15, 0.22, 0.05)}            # chips bag LYING flat: 15 deep x 22 across x 5 tall
 TARGET_TYPE = "bottle"                 # the editor starts with a bottle standing on the table
 TARGET_SIZE_RANGE = (0.02, 0.40)       # m, each size
 TARGET_BEHIND_EDGE = 0.10              # m, default centre this far behind the table's near edge (x)
@@ -81,6 +81,13 @@ TARGET_YAW_RANGE_DEG = (-90.0, 90.0)   # turn about z; 0 = facing G1
 # Plan pick over the table: when the hand starts below the top, a first move raises the palm centre to
 # top + SCENE_MARGIN + HAND_CAPSULE_RADIUS + this, so the pre-grasp swing passes over the near edge.
 PICK_TABLE_CLEARANCE = 0.05
+# Plan pick tries arm x approach x hand orientation candidates; one that cannot succeed (e.g. reaching
+# across the body) used to search for minutes. It now gives up after this many seconds with the reasons.
+# Measured on G1's Jetson 2026-10-28: valid picks 3.5–80 s (a side pick with a rolled hand), refusals
+# 16 s – 6 min. The editor shows progress and has a Cancel button; this is only the safety limit.
+PICK_TIME_LIMIT_S = float(os.environ.get("MOTION_STUDIO_PICK_TIME_LIMIT_S", "180"))
+# Approach order per target (Plan pick tries them in this order): a lying chips bag is taken from above.
+PICK_APPROACH_ORDER = {"chips": ("above", "front", "side")}
 
 # Relaxed rest posture for the IK null-space pull: G1's arm-server idle pose
 # (humanoid-g1 upper_body/arm_positions.py IdlePosition), mirrored between arms. VERIFY in preview.

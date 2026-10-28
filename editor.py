@@ -456,34 +456,62 @@ class Studio:
                 return True
         return False
 
+    def grasp_point(self) -> np.ndarray:
+        """Where Plan pick sends the hand for the current target: its centre, except a lying chips bag,
+        which is taken from above at its top centre -- raised, when the table is on, to the lowest
+        height the hand may reach over the table (its capsule + the margin; a 5 cm bag is lower)."""
+        tg = self.scene.target
+        c = np.asarray(tg.center, dtype=float)
+        if tg.kind != "chips":
+            return c
+        z = c[2] + tg.size[2] / 2                                    # top of the bag
+        t = self.scene.table
+        if t is not None and t.enabled and c[2] > t.top_z:
+            z = max(z, t.top_z + config.SCENE_MARGIN + config.HAND_CAPSULE_RADIUS + 0.005)
+        return np.array([c[0], c[1], z])
+
     def plan_pick(self, obj_xyz, approach_dist: float = 0.10, lift: float = 0.08,
-                  replace: bool = False, arm: str = "auto") -> Tuple[str, str, List[str]]:
+                  replace: bool = False, arm: str = "auto", approaches=None,
+                  progress=None, cancel=None) -> Tuple[str, str, List[str]]:
         """Pick the object at obj_xyz automatically: the arm on the object's side first, then the
         other; approaches front, above, side; for each, hand orientations from orientation_variants().
         The first candidate that is reachable, collision-free and within the speed limit wins; its
         blocks go to the end of that arm's lane (`replace`: both lanes are cleared first).
-        Returns (arm, description, new block ids); nothing changes if none works."""
+        Returns (arm, description, new block ids); nothing changes if none works.
+        `approaches`: the order to try (default APPROACH_DIRS). `progress(i, n, label)` is called before
+        each candidate; `cancel` (a threading.Event) stops the search between candidates. Safety: gives
+        up after config.PICK_TIME_LIMIT_S seconds with the reasons found so far."""
         obj = np.asarray(obj_xyz, dtype=float)
+        deadline = time.monotonic() + config.PICK_TIME_LIMIT_S
         sides = ["right", "left"] if obj[1] <= 0 else ["left", "right"]
         if arm in config.SIDES:
             sides = [arm]                                  # the user chose the arm
         base = self.tl.emptied() if replace else self.tl
         reasons = {}
-        for side in sides:
-            for approach in APPROACH_DIRS:
-                offset = self._approach_offset(side, approach, approach_dist)
-                for tilt, roll, rot in self.orientation_variants(side, approach):
-                    if not self._quick_reach(side, rot, obj, offset, base):
-                        reasons.setdefault("out of reach", f"{side}/{approach}")
-                        continue
-                    try:
-                        built, ids = self._pick(base, side, obj, rot, approach, approach_dist, lift)
-                    except StepError as e:
-                        reasons.setdefault(str(e).split(":")[0], str(e))
-                        continue
-                    self._push(built)
-                    extra = "".join([f", tilted {tilt} deg" if tilt else "", f", rolled {roll} deg" if roll else ""])
-                    return side, f"{approach}{extra}", ids
+        order = tuple(approaches or APPROACH_DIRS)
+        plan = [(side, approach, v) for side in sides for approach in order
+                for v in self.orientation_variants(side, approach)]
+        for i, (side, approach, (tilt, roll, rot)) in enumerate(plan, 1):
+            if cancel is not None and cancel.is_set():
+                raise StepError("Plan pick cancelled")
+            if progress is not None:
+                progress(i, len(plan), f"{side}/{approach}")
+            offset = self._approach_offset(side, approach, approach_dist)
+            if time.monotonic() > deadline:
+                why = "; ".join(list(reasons.values())[:3]) or "no candidate finished"
+                raise StepError(f"no arm/approach can pick at ({obj[0]:.2f}, {obj[1]:.2f}, {obj[2]:.2f}) "
+                                f"(gave up after {config.PICK_TIME_LIMIT_S:.0f} s): {why}")
+            if not self._quick_reach(side, rot, obj, offset, base):
+                reasons.setdefault("out of reach", f"{side}/{approach}")
+                continue
+            try:
+                built, ids = self._pick(base, side, obj, rot, approach, approach_dist, lift)
+            except StepError as e:
+                reasons.setdefault(str(e).split(":")[0], str(e))
+                continue
+            self._push(built)
+            extra = "".join([f", tilted {tilt} deg" if tilt else "", f", rolled {roll} deg" if roll else ""])
+            return side, f"{approach}{extra}", ids
         why = "; ".join(list(reasons.values())[:3])
         raise StepError(f"no arm/approach can pick at ({obj[0]:.2f}, {obj[1]:.2f}, {obj[2]:.2f}): {why}")
 
@@ -802,6 +830,7 @@ class EditorApp:
 
         self.studio = Studio(scene=scn.Scene.default())    # the default table, on
         self.lock = threading.RLock()
+        self._plan_cancel = threading.Event()        # set by Cancel planning; Plan pick checks it between candidates
         self.q = _copy_q(self.studio.home)
         self.hands = {s: 1.0 for s in config.SIDES}
         self.side = "right"
@@ -955,12 +984,13 @@ class EditorApp:
                 self.target_w = g.add_number("Width / diameter (cm)", tg.size[1] * 100, step=0.5,
                                              min=config.TARGET_SIZE_RANGE[0] * 100,
                                              max=config.TARGET_SIZE_RANGE[1] * 100)
-                self.target_h = g.add_number("Height (cm)", tg.size[2] * 100, step=0.5,
+                self.target_h = g.add_number("Height (cm)", tg.size[2] * 100, step=0.5,  # chips: lying, ~5 cm
                                              min=config.TARGET_SIZE_RANGE[0] * 100,
                                              max=config.TARGET_SIZE_RANGE[1] * 100)
-                self.target_d = g.add_number("Thickness (cm)", tg.size[0] * 100, step=0.5,
+                self.target_d = g.add_number("Depth (cm)", tg.size[0] * 100, step=0.5,
                                              min=config.TARGET_SIZE_RANGE[0] * 100,
-                                             max=config.TARGET_SIZE_RANGE[1] * 100, hint="Chips bag only")
+                                             max=config.TARGET_SIZE_RANGE[1] * 100,
+                                             hint="Chips bag only: front-back size (the bag lies flat)")
             self.pick_dist = g.add_number("Approach distance (m)", 0.10, min=0.02, max=0.3, step=0.01)
             self.pick_lift = g.add_number("Lift height (m)", 0.08, min=0.0, max=0.3, step=0.01)
             self.do_lift = g.add_checkbox("Lift after grasp", True, hint="Off: the pick ends holding at the grasp")
@@ -969,6 +999,8 @@ class EditorApp:
             self.replace_seq = g.add_checkbox("Replace sequence", True, hint="Off: add the pick at the end of the arm's lane")
             self.plan_btn = g.add_button("Plan pick at target", color="green",
                                          hint="With the table on, the hand is first raised above the table top")
+            self.plan_cancel_btn = g.add_button("Cancel planning", disabled=True,
+                                                hint="Stops a Plan pick that is still searching (it can take a minute)")
             with g.add_folder("Table"):
                 lo_hi = {k: [v * 100 for v in r] for k, r in scn.Table.RANGES.items()}
                 self.table_on = g.add_checkbox("Show table", config.TABLE_SHOWN,
@@ -1086,6 +1118,8 @@ class EditorApp:
         self.add_btn.on_click(lambda _: self._guard(self._on_add, None))
         self.pick_btn.on_click(lambda _: self._guard(self._on_pick, None))
         self.plan_btn.on_click(lambda _: self._guard(self._on_plan, None))
+        # Not through _guard: it must work while _on_plan holds the lock.
+        self.plan_cancel_btn.on_click(lambda _: self._plan_cancel.set())
         self.ball.on_update(lambda _: self._on_ball())
         self.pick_xyz.on_update(lambda _: self._on_pick_xyz())
         self.target_type.on_update(lambda _: self._on_target_ui("type"))
@@ -1936,10 +1970,19 @@ class EditorApp:
 
     def _on_plan(self):
         tg = self.studio.target
-        obj = np.asarray(tg.center, dtype=float)
+        obj = self.studio.grasp_point()
         self._say("planning ...")
-        side, approach, ids = self.studio.plan_pick(obj, float(self.pick_dist.value), self._lift(),
-                                                    replace=bool(self.replace_seq.value), arm=self.pick_arm.value)
+        self._plan_cancel.clear()
+        self.plan_btn.disabled, self.plan_cancel_btn.disabled = True, False
+        try:
+            side, approach, ids = self.studio.plan_pick(
+                obj, float(self.pick_dist.value), self._lift(), replace=bool(self.replace_seq.value),
+                arm=self.pick_arm.value, approaches=config.PICK_APPROACH_ORDER.get(tg.kind),
+                progress=lambda i, n, what: self._say(f"planning: trying {what} ({i} of {n}) — "
+                                                      "Cancel planning stops it"),
+                cancel=self._plan_cancel)
+        finally:
+            self.plan_btn.disabled, self.plan_cancel_btn.disabled = False, True
         self.sel = ids[0]
         self.side = side
         self.arm_dd.value = side

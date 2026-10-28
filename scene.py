@@ -132,7 +132,7 @@ def _vector(d: dict, key: str, where: str, ranges) -> Vec3:
 
 @dataclass(frozen=True)
 class Target:
-    """The object to pick (config.TARGET_TYPES: ball, bottle, chips), standing upright.
+    """The object to pick (config.TARGET_TYPES: ball, bottle, chips): a bottle stands upright, the chips bag lies flat.
 
     size: (depth x, width y, height z) before the yaw (a bottle: diameter, diameter, height; a ball: its
     diameter three times); position: its CENTRE in the pelvis frame = the grasp point; yaw_deg: turn about
