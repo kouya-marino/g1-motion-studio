@@ -21,8 +21,12 @@ WAIST_KP = [240.0, 240.0, 240.0]
 WAIST_KD = [3.0, 3.0, 3.0]
 
 # G1's dimensions (pelvis frame = origin (0,0,0); x forward, y left, z up).
-PELVIS_HEIGHT = 0.76        # m, origin above the floor while standing: measured 2026-10-22 from G1's
-                            # leg angles (knees ~35 deg); 0.79 with straight legs (URDF). VERIFY with a tape
+# Pelvis origin above the floor while standing: ONE value for the floor grid, the centre-of-mass view and
+# the scene objects (table heights are from the floor). 0.708 m = G1's own odometry, standing in walk
+# mode (2026-10-28). The URDF at the measured leg angles (STANDING_LEGS) puts the soles 0.763 m below the
+# pelvis, so the drawn feet end ~5 cm under the floor grid. VERIFY once with a tape: floor to the pelvis origin.
+PELVIS_HEIGHT = 0.708       # m, editable in the editor (Robot -> Settings), saved with a sequence's table
+PELVIS_HEIGHT_RANGE = (0.50, 0.90)
 ROBOT_HEIGHT = 1.32         # m, sole to top of head (URDF; G1 spec 1.32 m)
 SHOULDER_HEIGHT = 0.29      # m, shoulder joints above the origin
 SHOULDER_WIDTH = 0.20       # m, between the two shoulder joints (y = +-0.10)
@@ -43,12 +47,8 @@ COLLISION_MARGIN = 0.02                # m, minimum clearance to the body
 ENV_BOXES = []                         # optional static boxes: [{"center": [x, y, z], "size": [sx, sy, sz]}]
 
 # ── Scene objects (scene.py): the table, shown in the editor and checked like the body ──────────
-# Heights of scene objects are given from the floor; the scene converts them into the pelvis frame
-# with SCENE_PELVIS_HEIGHT (pelvis origin above the floor). 0.708 m = G1's own odometry, standing in
-# walk mode (2026-10-28). It differs from PELVIS_HEIGHT above (0.76 m, from the URDF leg angles, used
-# for the floor grid and the centre of mass). VERIFY once with a tape: floor to the pelvis origin.
-SCENE_PELVIS_HEIGHT = 0.708            # m, editable in the editor (Robot -> Settings), saved per sequence
-SCENE_PELVIS_HEIGHT_RANGE = (0.50, 0.90)
+# Heights of scene objects are given from the floor; the scene converts them into the pelvis frame with
+# PELVIS_HEIGHT (above).
 SCENE_MARGIN = 0.02                    # m, arms and hands stay at least this far from a scene obstacle
 TABLE_WIDTH = 0.60                     # m, across G1 (y)
 TABLE_DEPTH = 0.35                     # m, away from G1 (x)
@@ -62,6 +62,25 @@ TABLE_EDGE_X_RANGE = (0.10, 0.60)
 TABLE_SHIFT_Y = 0.0                    # m, table centre left (+) / right (-) of G1
 TABLE_SHIFT_Y_RANGE = (-0.30, 0.30)
 TABLE_SHOWN = True                     # the editor starts with the table on
+
+# ── Pick target (scene.py Target): what Plan pick grasps at its centre; drawn, never an obstacle ────
+# Size per type = (depth x toward G1, width y, height z) in m before the yaw; editable in the editor.
+TARGET_TYPES = ("ball", "bottle", "chips")
+TARGET_LABELS = {"ball": "Ball", "bottle": "Water bottle", "chips": "Chips"}
+TARGET_SIZES = {"ball": (0.05, 0.05, 0.05),             # the old picker ball, 5 cm
+                "bottle": (0.065, 0.065, 0.21),         # 500 ml bottle: cylinder 6.5 cm across, 21 cm tall
+                "chips": (0.05, 0.15, 0.22)}            # chips bag standing, facing G1: 15 x 22 x 5 cm
+TARGET_TYPE = "bottle"                 # the editor starts with a bottle standing on the table
+TARGET_SIZE_RANGE = (0.02, 0.40)       # m, each size
+TARGET_BEHIND_EDGE = 0.10              # m, default centre this far behind the table's near edge (x)
+TARGET_Y = -0.20                       # m, default centre (right of G1, as the old ball)
+TARGET_X_RANGE = (-0.30, 0.90)         # m, centre (pelvis frame)
+TARGET_Y_RANGE = (-0.70, 0.70)
+TARGET_Z_RANGE = (-0.70, 0.70)
+TARGET_YAW_RANGE_DEG = (-90.0, 90.0)   # turn about z; 0 = facing G1
+# Plan pick over the table: when the hand starts below the top, a first move raises the palm centre to
+# top + SCENE_MARGIN + HAND_CAPSULE_RADIUS + this, so the pre-grasp swing passes over the near edge.
+PICK_TABLE_CLEARANCE = 0.05
 
 # Relaxed rest posture for the IK null-space pull: G1's arm-server idle pose
 # (humanoid-g1 upper_body/arm_positions.py IdlePosition), mirrored between arms. VERIFY in preview.

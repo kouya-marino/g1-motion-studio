@@ -19,7 +19,7 @@ Run the tests: `python -m pytest` (no robot needed).
 
 ## Daily use
 1. **Edit:** `python editor.py`, open http://192.168.100.99:8080. The panel: **Status** and **STOP robot** on top;
-   tabs **Build** (ball → Plan pick, Table, move the hand, Add move, Advanced: joint sliders, manual pick, editor
+   tabs **Build** (target → Plan pick, Table, move the hand, Add move, Advanced: joint sliders, manual pick, editor
    pose as home), **Sequence** (timeline, lane sliders, preview, Undo/Redo, selected-block card; Home; File) and
    **Robot** (speed, dry run, play, live view; Settings; Info). Details below.
    - *Pose:* pick the arm, drag the gizmo (the hand follows by IK), type an xyz and press *Move hand to
@@ -29,7 +29,7 @@ Run the tests: `python -m pytest` (no robot needed).
      straight precise hand path), duration. The move becomes a block at the end of its arm's lane; with *both*,
      one block per lane, both starting at the later lane end so they run together. A move that is too fast
      (> 3 rad/s) or collides is refused with the reason.
-   - *Pick helper:* object xyz, approach (front / above / side), distances: adds pre-grasp, approach,
+   - *Pick helper* (Advanced → Manual pick): object xyz, approach (front / above / side), distances: adds pre-grasp, approach,
      grasp (hand closes), lift as blocks back to back in that arm's lane; hand orientation = gizmo
      orientation. All or nothing.
    - *Sequence tab = a timeline with one lane per arm:* **Right** (red blocks) above **Left** (blue). Blocks
@@ -66,8 +66,11 @@ Build tab → **Table**: a table in front of G1, drawn in 3D and checked like G1
   **Shift** left (+) / right (−) (±30 cm, default 0). The panel shows where the top is in the pelvis frame.
 - Heights are from the floor; the editor works in the pelvis frame, so it uses **Pelvis above floor**
   (Robot → Settings, default 70.8 cm = G1's odometry standing in walk mode, 2026-10-28;
-  `config.SCENE_PELVIS_HEIGHT`). **Check it once with a tape** (floor to the pelvis origin). The floor grid
-  still uses `PELVIS_HEIGHT` (0.76 m, from the leg angles), so the table legs may end a few cm above it.
+  `config.PELVIS_HEIGHT`). **Check it once with a tape** (floor to the pelvis origin). One value for
+  everything: the floor grid, the centre-of-mass view (shadow and support outline) and the table, so the
+  table legs stand on the grid. Changing the field moves all of them. The URDF at G1's measured leg
+  angles puts the soles 76.3 cm below the pelvis, so the drawn feet end ~5 cm under the grid until the
+  tape settles it (Live joints shows "Pelvis … above the soles").
 - Arm links and hands must stay **≥ 2 cm from the table top** (`SCENE_MARGIN`; legs are not checked).
   Every check that looks for self-collision also checks the table: Add move, pick helper, timeline edits,
   Save, dry run / robot run (player preflight) and Export for grasp, e.g. "collision at 2.7 s: right hand
@@ -77,9 +80,28 @@ Build tab → **Table**: a table in front of G1, drawn in 3D and checked like G1
 - Saved with the sequence under `"scene": {"table": {"enabled", "height", "edge_x", "shift_y",
   "pelvis_height"}}` (metres). Loading a file restores its table; files without `scene` (older ones) load
   with the table off, as they were made. The player and Export for grasp check the table the file has.
-- Plan pick from the default home can fail with the table on (the pre-grasp swing passes the near
-  edge): add a move that raises the hand above the table first.
+- Plan pick over the table starts with an **above table** move (joint, 1.5 s): the palm centre rises to
+  top + 2 cm margin + 4.5 cm hand radius + 5 cm (`PICK_TABLE_CLEARANCE`), so the pre-grasp swing passes
+  over the near edge instead of brushing it and the hips. Only with the table on, the object above its top
+  and the hand below that height; table off: the pick is as before.
 - More scene objects are added in `scene.py` (registry `KINDS`).
+
+## Pick target
+Build tab, top: **Target** = **Ball / Water bottle / Chips** (default: water bottle). Plan pick grasps its
+**centre** (bottle: middle of its height; chips: centre of the bag; ball: its centre) with the usual
+approaches (front / above / side) and orientation variants.
+- Typical sizes, editable under **Target size**: water bottle (500 ml) cylinder 6.5 cm across x 21 cm,
+  chips bag 15 cm wide x 22 cm tall x 5 cm thick standing upright facing G1, ball 5 cm
+  (`config.TARGET_SIZES`). **Target yaw** turns it about the vertical (0 = facing G1, ±90°).
+  Changing the type or size keeps its bottom where it was.
+- Starts **standing on the table top**, 10 cm behind the near edge, y = −0.20 (right of G1).
+  **Target centre xyz** and the green gizmo move it freely (x, y, z); **Place on table** stands it on the
+  table top again (x, y kept). The line under it says whether it stands on the table, floats above it or
+  sits inside it. The table does not carry it along when the table moves.
+- Drawn in 3D; **not** a collision obstacle (the hand closes on it).
+- Saved with the sequence: `"scene": {"target": {"type": "bottle" | "chips" | "ball", "size": [depth x,
+  width y, height z], "position": [x, y, z] (centre, pelvis frame), "yaw_deg"}}` (metres, degrees). Files
+  without a target load and keep the editor's current one.
 
 ## Playing from the editor (Robot panel)
 The editor can start `player.py` for you; the player still does every check and ramp.
@@ -144,6 +166,8 @@ never saved) and `exported` (time). It is written to a temporary file and rename
 - [ ] Hand capsule (radius 4.5 cm, length 14 cm) covers the real hand.
 - [ ] `Q_REST` (from the arm server's idle pose) looks relaxed in the preview.
 - [ ] Example pick reaches within 2 cm of a measured object position.
+- [ ] Pelvis height (`PELVIS_HEIGHT` 0.708 m, odometry): tape, floor to the pelvis origin, standing.
+- [ ] Target sizes match the real bottle and chips bag.
 - [ ] Ctrl+C during motion releases the arms smoothly.
 - [ ] URDF revision: `robot/g1_29dof.urdf` → `g1_29dof_rev_1_0.urdf`; confirm G1 is rev 1.0.
 

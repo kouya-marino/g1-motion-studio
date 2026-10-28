@@ -96,6 +96,18 @@ def test_legs_reach_the_floor_and_are_not_obstacles():
     assert len(t.visuals()) == 5
 
 
+def test_one_pelvis_height_for_the_grid_and_the_table(monkeypatch):
+    """The table uses config.PELVIS_HEIGHT, the value the editor draws the floor grid at: legs on the grid."""
+    assert not hasattr(config, "SCENE_PELVIS_HEIGHT")
+    assert config.PELVIS_HEIGHT == pytest.approx(0.708)
+    for b in scn.Table().leg_boxes():
+        assert b.center[2] - b.size[2] / 2 == pytest.approx(-config.PELVIS_HEIGHT)
+    monkeypatch.setattr(config, "PELVIS_HEIGHT", 0.75)            # the Settings field changed it
+    t = scn.Table()
+    assert t.pelvis_height == 0.75 and t.top_z == pytest.approx(0.765 - 0.75)
+    assert min(b.center[2] - b.size[2] / 2 for b in t.leg_boxes()) == pytest.approx(-0.75)
+
+
 def test_hidden_table_has_no_obstacles_or_visuals():
     t = scn.Table(enabled=False)
     assert t.obstacles() == [] and t.visuals() == []

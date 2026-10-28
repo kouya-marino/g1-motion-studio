@@ -4,6 +4,11 @@ Whole-robot CoM from the URDF masses (Pinocchio) for a pose of the arms, legs an
 support area under the feet: the convex hull of the sole corner spheres of both feet. The margin is
 the distance from the CoM's floor shadow to the nearest edge of that area (negative = outside).
 The URDF has no Inspire hands (about 0.5 kg each), so the real CoM sits slightly further out.
+
+The floor: the editor's upright model draws the CoM shadow and the support outline on the configured floor
+(z = -config.PELVIS_HEIGHT, the floor grid) by passing floor_z. Without it they lie at the lowest sole point
+of the URDF legs (0.763 m below the pelvis at config.STANDING_LEGS); the live view uses that and shifts the
+model so the soles land on the floor. The margin does not depend on the floor height.
 """
 import threading
 from typing import Dict, Optional, Sequence, Tuple
@@ -70,18 +75,20 @@ class Balance:
             put(name, v)
         return q
 
-    def evaluate(self, arms, legs=None, waist=None) -> Tuple[np.ndarray, np.ndarray, float, float]:
+    def evaluate(self, arms, legs=None, waist=None,
+                 floor_z: Optional[float] = None) -> Tuple[np.ndarray, np.ndarray, float, float]:
         """(CoM xyz, support hull (k, 2), floor z, margin m) for a pose, pelvis frame, pelvis upright."""
-        r = self.evaluate_tilted(arms, legs, waist)
+        r = self.evaluate_tilted(arms, legs, waist, floor_z=floor_z)
         return r["com"], r["hull"], r["floor_z"], r["margin"]
 
-    def evaluate_tilted(self, arms, legs=None, waist=None, rpy=None) -> dict:
+    def evaluate_tilted(self, arms, legs=None, waist=None, rpy=None, floor_z: Optional[float] = None) -> dict:
         """CoM and support for a pose with the pelvis tilted by the IMU roll/pitch (yaw ignored).
 
         The margin is measured along gravity. Returned points are in the pelvis frame, so they draw on
         the upright model: com, shadow (the CoM's floor point along gravity), poly (k, 3 support outline);
         plus hull (k, 2) and floor_z in the gravity-aligned frame, margin (m, + inside) and rot (pelvis
-        orientation: gravity-aligned from pelvis).
+        orientation: gravity-aligned from pelvis), soles_z (lowest sole point, gravity-aligned).
+        floor_z: the floor height to draw on (gravity-aligned; e.g. -config.PELVIS_HEIGHT); None = soles_z.
         """
         q = self.q_full(arms, legs, waist)
         with self._lock:
@@ -91,9 +98,11 @@ class Balance:
         rot = pin.rpy.rpyToMatrix(float(rpy[0]), float(rpy[1]), 0.0) if rpy is not None else np.eye(3)
         com_w, corners_w = rot @ com, corners @ rot.T             # gravity-aligned, pelvis at the origin
         radius = float(getattr(self.geom.geometryObjects[self._soles[0]].geometry, "radius", 0.0))
-        floor_z = float(corners_w[:, 2].min() - radius)
+        soles_z = float(corners_w[:, 2].min() - radius)
+        floor_z = soles_z if floor_z is None else float(floor_z)
         hull = _hull(corners_w[:, :2])
-        return {"com": com, "hull": hull, "floor_z": floor_z, "margin": margin(com_w[:2], hull), "rot": rot,
+        return {"com": com, "hull": hull, "floor_z": floor_z, "soles_z": soles_z,
+                "margin": margin(com_w[:2], hull), "rot": rot,
                 "shadow": rot.T @ np.array([com_w[0], com_w[1], floor_z]),
                 "poly": np.column_stack([hull, np.full(len(hull), floor_z)]) @ rot}
 
