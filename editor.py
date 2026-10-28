@@ -28,6 +28,7 @@ import balance
 import collision
 import config
 import g1_core as gc
+import grasp_export as gx
 import sequence as sq
 import timeline as tlm
 from timeline import StepError
@@ -455,6 +456,13 @@ class Studio:
         self.tl.source = name                   # origin only, not an edit: no rebuild, no undo entry
         return path
 
+    def export_grasp(self, obj: str, side: str, role: str, overwrite: bool = False,
+                     dest_dir: Optional[str] = None) -> Tuple[str, np.ndarray]:
+        """Export the current sequence (what Save would write) as <obj>_<side>_<role>.json for the arm
+        server's sequence grasp. Returns (path, end TCP); raises gx.GraspExportError with every problem."""
+        return gx.export_details(self.to_sequence(), obj, side, role, dest_dir=dest_dir, overwrite=overwrite,
+                                 source=self.tl.source, arms=self.arms, checker=self.cc)
+
     @staticmethod
     def saved_names() -> List[str]:
         """Saved sequences in SEQUENCE_DIR, newest first (hidden files such as .robot_run excluded)."""
@@ -819,6 +827,16 @@ class EditorApp:
                 self.load_btn = g.add_button("Load selected")
                 self.del_file_btn = g.add_button("Delete selected", hint="Asks first; removes the file")
                 self.files_btn = g.add_button("Refresh list")
+            with g.add_folder("Export for grasp", expand_by_default=False):
+                self.gx_obj = g.add_dropdown("Object", list(gx.OBJECTS))
+                self.gx_side = g.add_dropdown("Side", list(gx.SIDES),
+                                              hint="Where the object is, seen from G1: right = right arm + hand")
+                self.gx_role = g.add_dropdown("Role", list(gx.ROLES),
+                                              hint="approach: ends open in front of the object; carry: after the lift")
+                self.gx_md = g.add_markdown(self._gx_target())
+                self.gx_over = g.add_checkbox("Overwrite", False, hint="Replace an existing export of this name")
+                self.gx_btn = g.add_button("Export for grasp", hint="Checks the current sequence, then writes it "
+                                                                   "for the arm server")
 
         # ── Robot: play it on G1 ──
         with tabs.add_tab("Robot"):
@@ -878,6 +896,9 @@ class EditorApp:
         self.load_btn.on_click(lambda _: self._guard(self._on_load, None))
         self.del_file_btn.on_click(lambda ev: self._on_delete_saved(ev.client))
         self.files_btn.on_click(lambda _: self._refresh_files())
+        for h in (self.gx_obj, self.gx_side, self.gx_role):
+            h.on_update(lambda _: setattr(self.gx_md, "content", self._gx_target()))
+        self.gx_btn.on_click(lambda _: self._guard(self._on_export_grasp, None))
         self.pose_btn.on_click(lambda _: self._on_robot_pose())
         self.take_pose_btn.on_click(lambda _: self._on_take_robot_pose())
         self.dry_btn.on_click(lambda _: self._on_dry_run())
@@ -1557,6 +1578,26 @@ class EditorApp:
             def _(_ev):
                 modal.close()
                 self._say("not saved")
+
+    def _gx_target(self) -> str:
+        name = gx.file_name(self.gx_obj.value, self.gx_side.value, self.gx_role.value)
+        return f"File: **{name}.json** in `{gx.grasp_dir()}`"
+
+    def _on_export_grasp(self):
+        """File → Export for grasp: the current sequence, all problems in the status line if refused."""
+        obj, side, role = self.gx_obj.value, self.gx_side.value, self.gx_role.value
+        name = gx.file_name(obj, side, role)
+        try:
+            path, tcp = self.studio.export_grasp(obj, side, role, overwrite=bool(self.gx_over.value))
+        except gx.GraspExportError as e:
+            where = f" (end of the {side} hand: {gx.describe_tcp(e.end_tcp)})" if e.end_tcp is not None else ""
+            self._say(f"{name} not exported{where}: " + "; ".join(e.problems))
+            return
+        except OSError as e:
+            self._say(f"{name} not exported: {e.strerror or e}")
+            return
+        self.gx_over.value = False                   # each overwrite is ticked on purpose
+        self._say(f"exported {path} (end of the {side} hand: {gx.describe_tcp(tcp)})")
 
     def _on_load(self):
         name = self.file_pick.value
