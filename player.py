@@ -102,11 +102,15 @@ class RobotIO:
 STATE_PERIOD = 1 / 30   # s between STATE lines for the editor's live view (30 Hz)
 
 
-def state_dict(io, arms, cmd=None) -> dict:
-    """Measured arms (+ waist, legs, IMU roll/pitch/yaw) and, while playing, the commanded arms."""
+def state_dict(io, arms, cmd=None, hand=None) -> dict:
+    """Measured arms (+ waist, legs, IMU roll/pitch/yaw) and, while playing, the commanded arms and (when
+    this run drives the hands) the last commanded hand values {side: 0..1}: the hands are not read back, so
+    the editor's live view draws the fingers from it."""
     d = {s: [round(float(v), 4) for v in arms[s]] for s in config.SIDES}
     if cmd is not None:
         d["cmd"] = {s: [round(float(v), 4) for v in cmd[s]] for s in config.SIDES}
+    if hand is not None:
+        d["hand"] = {s: round(float(hand[s]), 3) for s in config.SIDES}
     if hasattr(io, "waist") and getattr(io, "_state", None) is not None:
         d["waist"] = [round(float(v), 4) for v in io.waist()]
         ms = io._state.motor_state                     # legs, for the editor's live 3D view only
@@ -168,6 +172,7 @@ class Player:
         self.speed = speed
         self.weight = 0.0
         self.last_cmd: Optional[Dict[str, np.ndarray]] = None
+        self.last_hand: Optional[Dict[str, float]] = None   # last hand values sent (only with hands)
         self.worst_overrun = 0.0
         self.overruns_5ms = 0
         self._err_since: Optional[float] = None
@@ -188,7 +193,7 @@ class Player:
             raise Abort(f"rt/lowstate stopped for more than {config.LOWSTATE_TIMEOUT} s")
         if self.state_out is not None and self.now() - self._last_state_out >= STATE_PERIOD:
             self._last_state_out = self.now()
-            self.state_out(state_dict(self.io, st[1], q))
+            self.state_out(state_dict(self.io, st[1], q, self.last_hand))
         if check and weight >= 1.0 and self.last_cmd is not None:
             err = max(np.max(np.abs(st[1][s] - self.last_cmd[s])) for s in config.SIDES)
             if err > config.MAX_TRACKING_ERR:
@@ -201,6 +206,7 @@ class Player:
         self.weight, self.last_cmd = weight, {s: np.array(q[s]) for s in config.SIDES}
         if hand is not None and self.hands is not None:
             self.hands.set(hand["left"], hand["right"])
+            self.last_hand = {s: float(hand[s]) for s in config.SIDES}
 
     def _segment(self, duration: float, q_at: Callable[[float], Dict], w_at: Callable[[float], float],
                  hand_at=None, check=True):
@@ -279,18 +285,23 @@ class Player:
 
 def transition_problems(seq: dict, q_meas, checker, back: bool = True):
     """Self-collision of the moves only the player makes: measured pose -> first sample, and (unless
-    --no-return) last sample -> measured pose; both min-jerk over MOVE_TO_START_S."""
+    --no-return) last sample -> measured pose; both min-jerk over MOVE_TO_START_S. The fingers (hand model)
+    are taken at the sequence's first hand values for the way in and its last ones for the way back."""
     n = gc.n_samples(config.MOVE_TO_START_S)
     first = {s: np.array(seq["steps"][0]["traj"][s][0]) for s in config.SIDES}
     last = {s: np.array(seq["steps"][-1]["traj"][s][-1]) for s in config.SIDES}
-    moves = [("move to the first pose", q_meas, first)] + ([("return to the start pose", last, q_meas)] if back else [])
+    h_first = {s: seq["steps"][0].get("hand_start", {}).get(s, 1.0) for s in config.SIDES}
+    h_last = {s: seq["steps"][-1].get("hand_end", {}).get(s, 1.0) for s in config.SIDES}
+    moves = [("move to the first pose", q_meas, first, h_first)]
+    if back:
+        moves.append(("return to the start pose", last, q_meas, h_last))
     problems = []
-    now_hit = checker.check(q_meas)
+    now_hit = checker.check(q_meas, hands=h_first)
     if now_hit:
         problems.append(f"the arms are already within {config.COLLISION_MARGIN * 100:.0f} cm of the body or the "
                         f"table: {now_hit}")
-    for name, a, b in moves:
-        hit, frac = checker.check_traj({s: gc.joint_traj(a[s], b[s], n) for s in config.SIDES})
+    for name, a, b, h in moves:
+        hit, frac = checker.check_traj({s: gc.joint_traj(a[s], b[s], n) for s in config.SIDES}, hands=h)
         if hit:
             problems.append(f"{name}: collision at {frac:.0%}: {hit}")
     return problems
