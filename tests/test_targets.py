@@ -1,0 +1,238 @@
+"""Pick targets (scene.Target: ball, water bottle, chips bag): defaults on the table, sizes, file format, the
+Studio's target, and Plan pick over the table (first raised above the top). No robot needed."""
+import json
+import os
+
+import numpy as np
+import pinocchio as pin
+import pytest
+
+import collision
+import config
+import editor
+import g1_core as gc
+import scene as scn
+
+OPEN = {s: 1.0 for s in config.SIDES}
+
+
+@pytest.fixture(scope="module")
+def arms():
+    return gc.G1Arms()
+
+
+@pytest.fixture(scope="module")
+def cc():
+    return collision.CollisionChecker()
+
+
+@pytest.fixture
+def studio(arms, cc, tmp_path, monkeypatch):
+    monkeypatch.setattr(config, "SEQUENCE_DIR", str(tmp_path))
+    st = editor.Studio(arms, cc, scene=scn.Scene.default())
+    yield st
+    cc.set_scene(scn.Scene())
+
+
+# ── the target object ──
+
+def test_default_is_a_bottle_standing_on_the_default_table():
+    t, tg = scn.Table(), scn.Target()
+    assert tg.kind == "bottle" and tg.label == "Water bottle"
+    assert tg.size == pytest.approx((0.065, 0.065, 0.21))
+    assert tg.bottom_z == pytest.approx(t.top_z)                       # on the top, not inside it
+    assert tg.position == pytest.approx((t.edge_x + 0.10, -0.20, t.top_z + 0.105))
+    assert tg.center == tg.position                                    # grasp point = middle of its height
+    assert tg.yaw_deg == 0.0
+
+
+def test_typical_sizes():
+    assert scn.Target("bottle").size == pytest.approx((0.065, 0.065, 0.21))     # 500 ml
+    assert scn.Target("chips").size == pytest.approx((0.05, 0.15, 0.22))        # 15 wide, 22 tall, 5 thick
+    assert scn.Target("ball").size == pytest.approx((0.05, 0.05, 0.05))
+    for kind in config.TARGET_TYPES:
+        assert scn.Target(kind).bottom_z == pytest.approx(scn.Table().top_z)
+
+
+def test_shapes_keep_their_symmetry():
+    assert scn.Target("ball", (0.1, 0.06, 0.2)).size == (0.06, 0.06, 0.06)
+    assert scn.Target("bottle", (0.1, 0.07, 0.25)).size == (0.07, 0.07, 0.25)
+    assert scn.Target("chips", (0.04, 0.16, 0.25)).size == (0.04, 0.16, 0.25)
+    with pytest.raises(ValueError, match="target type"):
+        scn.Target("sofa")
+
+
+def test_with_kind_keeps_the_bottom_and_takes_the_default_size():
+    chips = scn.Target().with_kind("chips")
+    assert chips.kind == "chips" and chips.size == pytest.approx(config.TARGET_SIZES["chips"])
+    assert chips.bottom_z == pytest.approx(scn.Table().top_z)
+    assert chips.position[:2] == scn.Target().position[:2]
+
+
+def test_place_on_table_and_free_xyz():
+    t = scn.Table(height=0.90)
+    tg = scn.Target("chips", position=(0.40, 0.10, 0.50), yaw_deg=20)
+    on = tg.on_table(t)
+    assert on.position == pytest.approx((0.40, 0.10, t.top_z + 0.11)) and on.yaw_deg == 20
+    assert on.bottom_z == pytest.approx(t.top_z)
+
+
+def test_yaw_rotation():
+    r = np.array(scn.Target(yaw_deg=90).rotation)
+    assert r @ [1, 0, 0] == pytest.approx([0, 1, 0], abs=1e-12)
+
+
+def test_clamped():
+    tg = scn.Target("chips", (0.001, 0.9, 0.15), (2.0, -2.0, 0.1), 200).clamped()
+    assert tg.size == pytest.approx((0.02, 0.40, 0.15))
+    assert tg.position == pytest.approx((0.90, -0.70, 0.1)) and tg.yaw_deg == 90
+
+
+def test_target_is_no_obstacle():
+    s = scn.Scene.default()
+    assert s.target == scn.Target() and s.table == scn.Table()
+    assert s.obstacles() == [scn.Table().top_box()]
+    moved = s.with_object(scn.Target(position=(0.1, 0.1, 0.1)))
+    assert moved.key() == s.key()                       # moving it never re-checks a sequence
+
+
+# ── file ──
+
+def test_json_round_trip_and_registry():
+    assert scn.KINDS["target"] is scn.Target
+    tg = scn.Target("chips", (0.05, 0.15, 0.22), (0.4, -0.1, 0.17), -15.0)
+    d = tg.to_json()
+    assert d == {"type": "chips", "size": [0.05, 0.15, 0.22], "position": [0.4, -0.1, 0.17], "yaw_deg": -15.0}
+    s = scn.Scene({"table": scn.Table(), "target": tg})
+    assert scn.Scene.from_json(json.loads(json.dumps(s.to_json()))) == s
+
+
+def test_old_scene_without_target_still_loads():
+    s = scn.Scene.validate_json({"table": scn.Table().to_json()})
+    assert s.target is None and s.table == scn.Table()
+
+
+@pytest.mark.parametrize("mutate, message", [
+    (lambda d: d.update(type="sofa"), "scene.target.type"),
+    (lambda d: d.update(size=[0.05, 0.15]), "list of 3 numbers"),
+    (lambda d: d.update(size=[0.05, 0.15, 1.0]), r"size\[2\] = 1 m is outside"),
+    (lambda d: d.update(position=[0.4, "x", 0.1]), r"position\[1\] must be a number"),
+    (lambda d: d.update(yaw_deg=120), "yaw_deg"),
+    (lambda d: d.pop("yaw_deg"), "yaw_deg"),
+])
+def test_bad_target_in_file_is_rejected(mutate, message):
+    d = scn.Target().to_json()
+    mutate(d)
+    with pytest.raises(ValueError, match=message):
+        scn.Scene.validate_json({"target": d})
+
+
+# ── Studio ──
+
+def test_studio_target_is_set_clamped_and_never_rechecks(studio):
+    key = studio.tl.scene_key
+    tg = studio.set_target(scn.Target("ball", position=(5.0, 0.0, 0.0)))
+    assert tg.position[0] == 0.90 and studio.target == tg
+    assert studio.tl.scene_key == key and studio.scene_problem is None
+
+
+def test_place_target_on_table(studio):
+    studio.set_target(scn.Target("chips", position=(0.4, -0.1, 0.4)))
+    tg = studio.place_target_on_table()
+    assert tg.bottom_z == pytest.approx(studio.scene.table.top_z) and tg.position[:2] == (0.4, -0.1)
+    studio.set_table(scn.Table(enabled=False))
+    with pytest.raises(editor.StepError, match="no table"):
+        studio.place_target_on_table()
+
+
+def test_target_saved_and_loaded_with_the_sequence(studio, arms, cc):
+    studio.set_table(scn.Table(enabled=False))
+    tg = studio.set_target(scn.Target("chips", position=(0.42, -0.12, 0.2), yaw_deg=10))
+    studio.add_move("right", "joint", "raise", 1.0, OPEN, q_end={s: np.array(config.HOME[s]) for s in config.SIDES})
+    studio.save("with_target")
+    data = json.load(open(os.path.join(config.SEQUENCE_DIR, "with_target.json")))
+    assert data["scene"]["target"] == tg.to_json()
+    other = editor.Studio(arms, cc, scene=scn.Scene.default())
+    other.load("with_target")
+    assert other.target == tg
+
+
+def test_file_without_target_keeps_the_current_one(studio, arms, cc):
+    studio.set_table(scn.Table(enabled=False))
+    studio.add_move("right", "joint", "raise", 1.0, OPEN, q_end={s: np.array(config.HOME[s]) for s in config.SIDES})
+    seq = studio.to_sequence()
+    del seq["scene"]["target"]
+    with open(os.path.join(config.SEQUENCE_DIR, "no_target.json"), "w") as f:
+        json.dump(seq, f)
+    mine = studio.set_target(scn.Target("ball", position=(0.3, 0.1, 0.2)))
+    studio.load("no_target")
+    assert studio.target == mine and studio.scene.table == scn.Table(enabled=False)
+
+
+# ── Plan pick over the table: raised above the top first ──
+
+def mirrored(tg):
+    x, y, z = tg.position
+    return scn.Target(tg.kind, tg.size, (x, -y, z), tg.yaw_deg)
+
+
+def names(studio, ids):
+    return [studio.tl.find(i).name for i in ids]
+
+
+def tcp_end(studio, block_id):
+    return studio.point_pose(block_id).translation
+
+
+def test_table_clear_z(studio):
+    top = studio.scene.table.top_z
+    assert studio.table_clear_z() == pytest.approx(top + 0.02 + 0.045 + 0.05)
+    studio.set_table(scn.Table(enabled=False))
+    assert studio.table_clear_z() is None
+
+
+def test_raise_only_over_the_table(studio):
+    home = np.array(config.HOME["right"])
+    top = studio.scene.table.top_z
+    assert studio._needs_raise("right", home, np.array([0.35, -0.2, top + 0.1]))
+    assert not studio._needs_raise("right", home, np.array([0.35, -0.2, top - 0.1]))     # under the top
+    studio.set_table(scn.Table(enabled=False))
+    assert not studio._needs_raise("right", home, np.array([0.35, -0.2, top + 0.1]))
+
+
+@pytest.mark.parametrize("kind, arm", [("bottle", "right"), ("bottle", "left"), ("chips", "right"),
+                                       ("chips", "left")])
+def test_plan_pick_on_the_default_table_from_home(studio, kind, arm):
+    """From the default home the hand starts below the table top: the pick raises it first, then grasps
+    the object's centre (each arm on its own side of G1)."""
+    tg = scn.Target(kind)
+    if arm == "left":
+        tg = mirrored(tg)
+    studio.set_target(tg)
+    side, how, ids = studio.plan_pick(studio.target.center, arm=arm, replace=True)
+    assert side == arm and how.startswith("front")
+    assert names(studio, ids) == ["above table", "pre-grasp", "approach", "grasp", "lift"]
+    assert tcp_end(studio, ids[0])[2] == pytest.approx(studio.table_clear_z(), abs=2e-3)
+    assert tcp_end(studio, ids[3]) == pytest.approx(np.array(tg.center), abs=2e-3)
+    assert studio.scene_problem is None
+
+
+def test_plan_pick_auto_takes_the_arm_on_the_targets_side(studio):
+    side, _, ids = studio.plan_pick(studio.target.center, replace=True)
+    assert side == "right" and names(studio, ids)[0] == "above table"
+
+
+def test_plan_pick_with_the_table_off_is_unchanged(studio):
+    studio.set_table(scn.Table(enabled=False))
+    side, _, ids = studio.plan_pick(studio.target.center, arm="right", replace=True)
+    assert names(studio, ids) == ["pre-grasp", "approach", "grasp", "lift"]
+    assert tcp_end(studio, ids[2]) == pytest.approx(np.array(studio.target.center), abs=2e-3)
+
+
+def test_pick_from_above_over_the_table(studio):
+    """The "above" approach (hand pointing down) also starts by raising the hand, pointing forward."""
+    obj = np.array([0.30, -0.10, studio.scene.table.top_z + 0.08])
+    rot = studio.hand_rotation("right", "above") @ pin.utils.rotate("x", np.radians(-90))
+    ids = studio.add_pick("right", obj, rot, "above")
+    assert names(studio, ids) == ["above table", "pre-grasp", "approach", "grasp", "lift"]
+    assert tcp_end(studio, ids[3]) == pytest.approx(obj, abs=2e-3)

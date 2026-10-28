@@ -11,6 +11,7 @@ every edit rebuilds and re-checks the whole timeline, and it is compiled to the 
 on save (the timeline itself is stored alongside, under `timeline`, and the scene, e.g. the table,
 under `scene`).
 """
+import dataclasses
 import json
 import math
 import os
@@ -120,6 +121,7 @@ class Studio:
         self._undo: List[tlm.Timeline] = []
         self._redo: List[tlm.Timeline] = []
         self.load_warning: Optional[str] = None     # set by the last load (a damaged timeline)
+        self._raise_cache: Tuple[Optional[tuple], List[np.ndarray]] = (None, [])   # see _above_table
 
     @property
     def home(self) -> Dict[str, np.ndarray]:
@@ -161,6 +163,33 @@ class Studio:
     def set_table(self, table: scn.Table) -> Optional[str]:
         """Replace the table (values clamped to their ranges); see set_scene."""
         return self.set_scene(self.scene.with_object(table.clamped()))
+
+    @property
+    def target(self) -> Optional[scn.Target]:
+        """What Plan pick grasps (scene.Target), None if the scene has none."""
+        return self.scene.target
+
+    def set_target(self, target: scn.Target) -> scn.Target:
+        """Replace the pick target (values clamped). It is no obstacle: nothing is re-checked."""
+        self._use_scene(self.scene.with_object(target.clamped()))
+        return self.scene.target
+
+    def place_target_on_table(self) -> scn.Target:
+        """Stand the target on the table top (x, y kept)."""
+        t, tg = self.scene.table, self.scene.target
+        if t is None or not t.enabled:
+            raise StepError("no table: turn on Show table first")
+        if tg is None:
+            raise StepError("no target to place")
+        return self.set_target(tg.on_table(t))
+
+    def table_clear_z(self) -> Optional[float]:
+        """Palm-centre height that keeps the hand clear above the table top (top + SCENE_MARGIN + hand
+        capsule radius + PICK_TABLE_CLEARANCE); None when the table is off."""
+        t = self.scene.table
+        if t is None or not t.enabled:
+            return None
+        return t.top_z + config.SCENE_MARGIN + config.HAND_CAPSULE_RADIUS + config.PICK_TABLE_CLEARANCE
 
     # ── edit plumbing: build, then remember the old state ──
     def _push(self, built: tlm.Timeline) -> None:
@@ -288,9 +317,45 @@ class Studio:
             return np.array([0.0, 0.0, dist])
         return np.array([0.0, -dist if arm == "right" else dist, 0.0])
 
+    def _needs_raise(self, arm: str, q_prev: np.ndarray, obj: np.ndarray) -> bool:
+        """A pick over the table starts with the hand raised: table on, object above the top, hand lower
+        than table_clear_z()."""
+        z = self.table_clear_z()
+        return (z is not None and obj[2] > self.scene.table.top_z
+                and self.arms[arm].fk(q_prev).translation[2] < z)
+
+    def _above_table(self, arm: str, q_prev: np.ndarray, base: tlm.Timeline) -> List[np.ndarray]:
+        """Arm angles for the "above table" move that starts a pick over the table: the palm straight up
+        from where it is to table_clear_z(), so the pre-grasp swing passes over the near edge instead of
+        brushing it and the hips. The hand points forward on the way up (raising a hand that points down,
+        as for "above", swings it through the near edge), else keeps its orientation. Only poses whose
+        straight joint move clears the body and the table (other arm where its lane ends) are returned,
+        most direct first. The same for every approach and hand orientation: cached per start and scene."""
+        other = [s for s in config.SIDES if s != arm][0]
+        q_other = self.lane_end_pose(other, base)[0]
+        key = (arm, tuple(np.round(q_prev, 9)), tuple(np.round(q_other, 9)), self.scene.key())
+        if self._raise_cache[0] == key:
+            return self._raise_cache[1]
+        z, t, a = self.table_clear_z(), self.scene.table, self.arms[arm]
+        here = a.fk(q_prev)
+        p = here.translation.copy()
+        x = min(p[0], t.edge_x - config.HAND_CAPSULE_RADIUS - config.SCENE_MARGIN)
+        out = []
+        for rot in (self.hand_rotation(arm, "front"), here.rotation.copy()):
+            q, ok = self.solve_anywhere(arm, pin.SE3(rot, np.array([x, p[1], z])), q_prev)
+            if not ok:
+                continue
+            n = gc.n_samples(1.5)
+            path = {arm: gc.joint_traj(q_prev, q, n), other: np.tile(q_other, (n, 1))}
+            if self.cc.check_traj(path)[0] is None:
+                out.append(q)
+        self._raise_cache = (key, out)
+        return out
+
     def _pick(self, base: tlm.Timeline, arm: str, obj_xyz, rotation: np.ndarray, approach: str,
               approach_dist: float, lift: float) -> Tuple[tlm.Timeline, List[str]]:
-        """Built copy of `base` with the pick blocks appended to `arm`'s lane (nothing committed)."""
+        """Built copy of `base` with the pick blocks appended to `arm`'s lane (nothing committed).
+        With the table on and the hand below its top, an "above table" joint move comes first."""
         if approach not in APPROACH_DIRS:
             raise StepError(f"approach must be one of {APPROACH_DIRS}")
         obj = np.asarray(obj_xyz, dtype=float)
@@ -299,6 +364,19 @@ class Studio:
         q_pre, ok = self.solve_anywhere(arm, pin.SE3(rotation, obj + offset), q_prev)
         if not ok:
             raise StepError("pick: the pre-grasp pose is out of reach")
+        if not self._needs_raise(arm, q_prev, obj):
+            return self._pick_from(base, arm, obj, rotation, q_pre, None, lift)
+        last = StepError("pick: the hand cannot be raised above the table")
+        for q_up in self._above_table(arm, q_prev, base):
+            try:
+                return self._pick_from(base, arm, obj, rotation, q_pre, q_up, lift)
+            except StepError as e:
+                last = e
+        raise last
+
+    def _pick_from(self, base: tlm.Timeline, arm: str, obj: np.ndarray, rotation: np.ndarray,
+                   q_pre: np.ndarray, q_up: Optional[np.ndarray], lift: float) -> Tuple[tlm.Timeline, List[str]]:
+        """The pick blocks (after an "above table" move to q_up unless None), built, nothing committed."""
         t0 = base.lane_end(arm)
         # Near the edge of the workspace the default timing can exceed MAX_JOINT_SPEED: take more time
         # (1.5x, then 2x; rounded up onto the grid) before refusing. Only the timing changes.
@@ -312,6 +390,8 @@ class Studio:
                 new.lanes[arm].append(b)
                 t = round(t + dur, 6)
                 return b
+            if q_up is not None:
+                add("above table", "joint", _grid_up(1.5 * scale), 1.0, q_up)
             add("pre-grasp", "joint", _grid_up(1.5 * scale), 1.0, q_pre)
             appr = add("approach", "line", _grid_up(2.0 * scale), 1.0, q_pre, pin.SE3(rotation, obj))
             try:
@@ -331,7 +411,9 @@ class Studio:
     def add_pick(self, arm: str, obj_xyz, rotation: np.ndarray, approach: str = "front",
                  approach_dist: float = 0.10, lift: float = 0.08) -> List[str]:
         """Pre-grasp (joint 1.5 s, hand opens), approach (line 2.0 s), grasp (1.0 s, hand closes),
-        lift (line 1.0 s; left out when lift <= 0), back to back at the end of `arm`'s lane.
+        lift (line 1.0 s; left out when lift <= 0), back to back at the end of `arm`'s lane. Over the
+        table (on, object above its top, hand below the clearance height) an "above table" joint move
+        (1.5 s) raises the hand first.
         Hand orientation = `rotation`. All or nothing. Returns the new block ids."""
         built, ids = self._pick(self.tl, arm, obj_xyz, rotation, approach, approach_dist, lift)
         self._push(built)
@@ -542,7 +624,8 @@ class Studio:
         clears redo. On any failure nothing changes.
 
         The file's scene (its table) becomes the scene; a file without one has none (no table), as it
-        was checked without. The scene is not undone by Undo.
+        was checked without. A file without a pick target keeps the current one (it is no obstacle). The
+        scene is not undone by Undo.
 
         A stored timeline that cannot be read or built (a damaged file) is replaced by the file's
         steps, which is exactly what the player would play; the returned warning says so (else None)."""
@@ -550,7 +633,10 @@ class Studio:
             raise StepError("file name: letters, digits, - and _ only")
         seq = sq.validate_sequence(os.path.join(config.SEQUENCE_DIR, name + ".json"))
         old_scene = self.scene
-        self._use_scene(scn.from_sequence(seq))           # the load is built against the file's scene
+        new_scene = scn.from_sequence(seq)
+        if new_scene.target is None and old_scene.target is not None:
+            new_scene = new_scene.with_object(old_scene.target)
+        self._use_scene(new_scene)                         # the load is built against the file's scene
         try:
             return self._load_built(name, seq)
         except BaseException:
@@ -732,21 +818,12 @@ class EditorApp:
         self.timeline_server.start()
 
         self.server = viser.ViserServer(host=host, port=port, label="G1 Motion Studio")
-        # floor at the real standing height; origin = pelvis, with axes and a height dimension
-        self.server.scene.add_grid("/grid", width=2.0, height=2.0, position=(0.0, 0.0, -config.PELVIS_HEIGHT))
+        # origin = pelvis, with axes; the floor grid and a height dimension at config.PELVIS_HEIGHT
         self.server.scene.add_frame("/origin", axes_length=0.1, axes_radius=0.004, origin_radius=0.012)
         self.server.scene.add_label("/origin/label", "origin (0,0,0) = pelvis", position=(0.0, 0.06, 0.03),
                                     font_screen_scale=0.8)
-        dim_y, h = 0.32, config.PELVIS_HEIGHT
-        self.server.scene.add_line_segments(
-            "/dim/pelvis_height",
-            np.array([[[0.0, dim_y, -h], [0.0, dim_y, 0.0]],          # vertical: floor -> origin height
-                      [[0.0, 0.0, 0.0], [0.0, dim_y, 0.0]],           # from the origin out to the line
-                      [[0.0, dim_y - 0.03, -h], [0.0, dim_y + 0.03, -h]],
-                      [[0.0, dim_y - 0.03, 0.0], [0.0, dim_y + 0.03, 0.0]]]),
-            (230, 160, 0), thickness=0.004)
-        self.server.scene.add_label("/dim/pelvis_height_label", f"{h:.2f} m above floor",
-                                    position=(0.0, dim_y + 0.02, -h / 2), font_screen_scale=0.8)
+        self._floor_drawn = None
+        self._draw_floor()
         import yourdfpy
         urdf = yourdfpy.URDF.load(config.URDF_PATH, mesh_dir=config.MESH_DIR,
                                   build_collision_scene_graph=False, load_collision_meshes=False)
@@ -766,13 +843,16 @@ class EditorApp:
                                                      color=col, opacity=0.6, visible=(c == "ok"))
                 for c, col in (("ok", self.BLUE), ("hit", self.RED))}
         self.tcp_marker = self.server.scene.add_icosphere("/tcp", radius=0.012, color=(255, 200, 0))
-        # Picker ball: drag it to where the object is, then "Plan pick" (translation only).
+        # Pick target (ball / bottle / chips): drag its gizmo (at the object's centre = the grasp point) to
+        # where the object is, then "Plan pick" (translation only; the yaw is a slider).
+        tg = self.studio.target
         self.ball = self.server.scene.add_transform_controls(
-            "/pick_ball", scale=0.12, disable_rotations=True, position=(0.35, -0.20, 0.05))
-        self.obj_marker = self.server.scene.add_icosphere("/pick_ball/sphere", radius=0.025, color=(40, 200, 90))
+            "/pick_ball", scale=0.12, disable_rotations=True, position=tg.position)
+        self.obj_marker = None
+        self._target_drawn = None
         self.ball_label = None
         self._label_lock = threading.Lock()
-        self._set_ball_label((0.35, -0.20, 0.05))
+        self._draw_target()
         self.gizmo = self.server.scene.add_transform_controls("/target", scale=0.15)
         self.balance = balance.Balance(self.studio.cc.model, self.studio.cc.geom)
         self._com_info = {}                      # "sim" / "robot" -> (com, margin) of the last drawing
@@ -796,9 +876,42 @@ class EditorApp:
         self._robot_view = False                 # 3D model shows the real robot (run or live view)
         self._build_gui()
         self._sync_table_ui()
+        self._sync_target_ui()
         self._update_standing_com()
         self._changed()
         self._refresh(move_gizmo=True)
+
+    def _draw_floor(self) -> None:
+        """Floor grid and the pelvis height dimension at config.PELVIS_HEIGHT (redrawn when it changes)."""
+        h = float(config.PELVIS_HEIGHT)
+        if self._floor_drawn == h:
+            return
+        self._floor_drawn = h
+        sc, dim_y = self.server.scene, 0.32
+        sc.add_grid("/grid", width=2.0, height=2.0, position=(0.0, 0.0, -h))
+        sc.add_line_segments(
+            "/dim/pelvis_height",
+            np.array([[[0.0, dim_y, -h], [0.0, dim_y, 0.0]],          # vertical: floor -> origin height
+                      [[0.0, 0.0, 0.0], [0.0, dim_y, 0.0]],           # from the origin out to the line
+                      [[0.0, dim_y - 0.03, -h], [0.0, dim_y + 0.03, -h]],
+                      [[0.0, dim_y - 0.03, 0.0], [0.0, dim_y + 0.03, 0.0]]]),
+            (230, 160, 0), thickness=0.004)
+        sc.add_label("/dim/pelvis_height_label", f"{h:.3f} m above floor",
+                     position=(0.0, dim_y + 0.02, -h / 2), font_screen_scale=0.8)
+        if getattr(self, "info_md", None) is not None:
+            self.info_md.content = self._info_text()
+
+    @staticmethod
+    def _info_text() -> str:
+        h = config.PELVIS_HEIGHT
+        return ("Origin **(0, 0, 0) = pelvis**; metres: **x** forward, **y** left, **z** up.\n\n"
+                "| | |\n|---|---|\n"
+                f"| Height (sole to head) | {config.ROBOT_HEIGHT:.2f} m |\n"
+                f"| Origin above floor (standing) | {h:.3f} m |\n"
+                f"| Shoulders above origin | {config.SHOULDER_HEIGHT:.2f} m |\n"
+                f"| Shoulder joints apart | {config.SHOULDER_WIDTH:.2f} m |\n"
+                f"| Arm reach (shoulder to palm) | {config.ARM_REACH:.2f} m |\n\n"
+                f"Floor: z = {-h:+.3f}. A 0.75 m table top: z = {0.75 - h:+.3f}.")
 
     @staticmethod
     def _on_client(client):
@@ -827,15 +940,35 @@ class EditorApp:
 
         # ── Build: where the hand should go ──
         with tabs.add_tab("Build"):
-            g.add_markdown("Drag the **green ball** to the object, then plan the pick.")
-            self.pick_xyz = g.add_vector3("Ball xyz (m)", (0.35, -0.20, 0.05), step=0.01)
+            tg = self.studio.target
+            g.add_markdown("Choose the **target**, drag it (green) to the object, then plan the pick.")
+            self.target_type = g.add_dropdown("Target", [config.TARGET_LABELS[k] for k in config.TARGET_TYPES],
+                                              initial_value=tg.label,
+                                              hint="The hand grasps its centre. Not checked for collision")
+            self.pick_xyz = g.add_vector3("Target centre xyz (m)", tg.position, step=0.01,
+                                          hint="Pelvis frame; the centre is the grasp point")
+            self.target_yaw = g.add_slider("Target yaw (deg)", *config.TARGET_YAW_RANGE_DEG, 1.0, tg.yaw_deg,
+                                           hint="Turn about the vertical; 0 = facing G1")
+            self.place_btn = g.add_button("Place on table", hint="Stand the target on the table top (x, y kept)")
+            self.target_md = g.add_markdown("")
+            with g.add_folder("Target size", expand_by_default=False):
+                self.target_w = g.add_number("Width / diameter (cm)", tg.size[1] * 100, step=0.5,
+                                             min=config.TARGET_SIZE_RANGE[0] * 100,
+                                             max=config.TARGET_SIZE_RANGE[1] * 100)
+                self.target_h = g.add_number("Height (cm)", tg.size[2] * 100, step=0.5,
+                                             min=config.TARGET_SIZE_RANGE[0] * 100,
+                                             max=config.TARGET_SIZE_RANGE[1] * 100)
+                self.target_d = g.add_number("Thickness (cm)", tg.size[0] * 100, step=0.5,
+                                             min=config.TARGET_SIZE_RANGE[0] * 100,
+                                             max=config.TARGET_SIZE_RANGE[1] * 100, hint="Chips bag only")
             self.pick_dist = g.add_number("Approach distance (m)", 0.10, min=0.02, max=0.3, step=0.01)
             self.pick_lift = g.add_number("Lift height (m)", 0.08, min=0.0, max=0.3, step=0.01)
             self.do_lift = g.add_checkbox("Lift after grasp", True, hint="Off: the pick ends holding at the grasp")
             self.pick_arm = g.add_dropdown("Pick with", ["auto", "right", "left"],
-                                           hint="auto: the arm on the ball's side first")
+                                           hint="auto: the arm on the target's side first")
             self.replace_seq = g.add_checkbox("Replace sequence", True, hint="Off: add the pick at the end of the arm's lane")
-            self.plan_btn = g.add_button("Plan pick at ball", color="green")
+            self.plan_btn = g.add_button("Plan pick at target", color="green",
+                                         hint="With the table on, the hand is first raised above the table top")
             with g.add_folder("Table"):
                 lo_hi = {k: [v * 100 for v in r] for k, r in scn.Table.RANGES.items()}
                 self.table_on = g.add_checkbox("Show table", config.TABLE_SHOWN,
@@ -935,20 +1068,13 @@ class EditorApp:
                 self.iface = g.add_text("DDS interface", "eth0")
                 self.use_hands = g.add_checkbox("Use hands", False)
                 self.pelvis_h = g.add_number(
-                    "Pelvis above floor (cm)", config.SCENE_PELVIS_HEIGHT * 100,
-                    min=config.SCENE_PELVIS_HEIGHT_RANGE[0] * 100, max=config.SCENE_PELVIS_HEIGHT_RANGE[1] * 100,
-                    step=0.1, hint="Places the table (its height is from the floor). 70.8 = G1's odometry, "
-                                   "standing in walk mode; check once with a tape")
+                    "Pelvis above floor (cm)", config.PELVIS_HEIGHT * 100,
+                    min=config.PELVIS_HEIGHT_RANGE[0] * 100, max=config.PELVIS_HEIGHT_RANGE[1] * 100,
+                    step=0.1, hint="The floor grid, the centre-of-mass view and the table (its height is from "
+                                   "the floor). 70.8 = G1's odometry, standing in walk mode; check once with "
+                                   "a tape")
             with g.add_folder("Info", expand_by_default=False):
-                g.add_markdown(
-                    "Origin **(0, 0, 0) = pelvis**; metres: **x** forward, **y** left, **z** up.\n\n"
-                    "| | |\n|---|---|\n"
-                    f"| Height (sole to head) | {config.ROBOT_HEIGHT:.2f} m |\n"
-                    f"| Origin above floor (standing) | {config.PELVIS_HEIGHT:.2f} m |\n"
-                    f"| Shoulders above origin | {config.SHOULDER_HEIGHT:.2f} m |\n"
-                    f"| Shoulder joints apart | {config.SHOULDER_WIDTH:.2f} m |\n"
-                    f"| Arm reach (shoulder to palm) | {config.ARM_REACH:.2f} m |\n\n"
-                    f"Floor: z = {-config.PELVIS_HEIGHT:+.2f}. A 0.75 m table top: z = {0.75 - config.PELVIS_HEIGHT:+.2f}.")
+                self.info_md = g.add_markdown(self._info_text())
 
         self.arm_dd.on_update(lambda _: self._on_arm())
         self.gizmo.on_update(lambda _: self._on_gizmo())
@@ -962,6 +1088,10 @@ class EditorApp:
         self.plan_btn.on_click(lambda _: self._guard(self._on_plan, None))
         self.ball.on_update(lambda _: self._on_ball())
         self.pick_xyz.on_update(lambda _: self._on_pick_xyz())
+        self.target_type.on_update(lambda _: self._on_target_ui("type"))
+        for h in (self.target_yaw, self.target_w, self.target_h, self.target_d):
+            h.on_update(lambda _: self._on_target_ui("shape"))
+        self.place_btn.on_click(lambda _: self._guard(self._on_place, None))
         self.play_btn.on_click(lambda _: self._on_play())
         self.undo_btn.on_click(lambda _: self._guard(self._on_undo, None))
         self.redo_btn.on_click(lambda _: self._guard(self._on_redo, None))
@@ -1017,7 +1147,11 @@ class EditorApp:
         """
         if getattr(self, "show_com", None) is None or not self.show_com.value:
             return
-        r = result if result is not None else self.balance.evaluate_tilted(arms, legs, waist, rpy)
+        if result is not None:
+            r = result
+        else:                                    # the upright model: shadow and outline on the floor grid
+            r = self.balance.evaluate_tilted(arms, legs, waist, rpy,
+                                             floor_z=-config.PELVIS_HEIGHT if pose is None else None)
         com, m = r["com"], r["margin"]
         rot, t = pose if pose is not None else (np.eye(3), np.zeros(3))
         com_s = rot @ com + t                    # where to draw it
@@ -1120,7 +1254,7 @@ class EditorApp:
                 self._say("the sequence is already empty")
                 return
             with client.gui.add_modal("New sequence?") as modal:
-                client.gui.add_markdown(f"Clear all **{n} blocks**? Home, ball and file name stay (Undo brings "
+                client.gui.add_markdown(f"Clear all **{n} blocks**? Home, target and file name stay (Undo brings "
                                         "them back). "
                                         "Not saved changes are lost.")
                 yes = client.gui.add_button("Clear", color="red")
@@ -1288,10 +1422,21 @@ class EditorApp:
             self._table_timer.daemon = True
             self._table_timer.start()
 
+    def _follow_pelvis_height(self) -> None:
+        """config.PELVIS_HEIGHT = the scene table's (Settings field or a loaded file): floor grid, CoM view
+        and table all use this one value."""
+        t = self.studio.scene.table
+        if t is None or abs(t.pelvis_height - config.PELVIS_HEIGHT) < 1e-9:
+            return
+        config.PELVIS_HEIGHT = float(t.pelvis_height)
+        self._draw_floor()
+        self._update_standing_com()
+
     def _apply_table(self) -> None:
         with self.lock:
             problem = self.studio.set_table(self._table_from_ui())
             self._sync_table_ui()
+            self._follow_pelvis_height()
             t = self.studio.scene.table
             if problem:
                 self._say(f"table changed, but the sequence hits it: {problem}. Saving and robot runs are "
@@ -1619,12 +1764,102 @@ class EditorApp:
         self._say(f"added '{name}' ({arm}, {kind}) at {self._span(b)}")
 
     def _set_ball_label(self, p) -> None:
-        """xyz next to the ball. Labels cannot change their text: adding one under the same name
-        replaces the old node (no explicit remove; drag updates arrive on several threads)."""
+        """Target name and centre xyz next to it. Labels cannot change their text: adding one under the same
+        name replaces the old node (no explicit remove; drag updates arrive on several threads)."""
+        tg = self.studio.target
+        name = tg.label.lower() if tg is not None else "target"
+        below = (tg.size[2] / 2 if tg is not None else 0.0) + 0.02
         with self._label_lock:
             self.ball_label = self.server.scene.add_label(
-                "/pick_ball/label", f"ball  x {p[0]:+.3f}  y {p[1]:+.3f}  z {p[2]:+.3f} m",
-                position=(0.0, 0.0, -0.05), anchor="top-left", font_screen_scale=0.9)
+                "/pick_ball/label", f"{name}  x {p[0]:+.3f}  y {p[1]:+.3f}  z {p[2]:+.3f} m",
+                position=(0.0, 0.0, -below), anchor="top-left", font_screen_scale=0.9)
+
+    TARGET_COLOR = (40, 200, 90)
+
+    def _draw_target(self) -> None:
+        """The target's shape under its gizmo (centre = gizmo), its label and the summary line."""
+        tg = self.studio.target
+        if tg is None:
+            return
+        key = (tg.kind, tg.size, tg.yaw_deg)
+        if self._target_drawn != key:
+            self._target_drawn = key
+            sc, d, w, h = self.server.scene, tg.size[0], tg.size[1], tg.size[2]
+            wxyz = gc.wxyz_of(pin.SE3(np.array(tg.rotation), np.zeros(3)))
+            if self.obj_marker is not None:
+                self.obj_marker.remove()
+            if tg.kind == "ball":
+                self.obj_marker = sc.add_icosphere("/pick_ball/object", radius=w / 2, color=self.TARGET_COLOR)
+            elif tg.kind == "bottle":
+                import trimesh
+                cyl = trimesh.creation.cylinder(radius=w / 2, height=h, sections=24)
+                self.obj_marker = sc.add_mesh_simple("/pick_ball/object", cyl.vertices, cyl.faces,
+                                                     color=self.TARGET_COLOR, opacity=0.8, wxyz=wxyz)
+            else:
+                self.obj_marker = sc.add_box("/pick_ball/object", color=self.TARGET_COLOR, dimensions=(d, w, h),
+                                             opacity=0.8, wxyz=wxyz)
+        self.ball.position = tg.position
+        self._set_ball_label(tg.position)
+        self.target_md_text()
+
+    def target_md_text(self) -> None:
+        """Target summary: size and where its bottom is relative to the table top."""
+        tg, t = self.studio.target, self.studio.scene.table
+        if tg is None or getattr(self, "target_md", None) is None:
+            return
+        d, w, h = (v * 100 for v in tg.size)
+        size = {"ball": f"{w:.1f} cm ball", "bottle": f"{w:.1f} x {h:.1f} cm (diameter x height)",
+                "chips": f"{w:.1f} x {h:.1f} x {d:.1f} cm (width x height x thickness)"}[tg.kind]
+        where = ""
+        if t is not None and t.enabled:
+            gap = tg.bottom_z - t.top_z
+            where = ("; standing on the table" if abs(gap) < 0.0005 else
+                     f"; bottom {gap * 100:.1f} cm above the table top" if gap > 0 else
+                     f"; bottom {-gap * 100:.1f} cm BELOW the table top")
+        self.target_md.content = f"{tg.label}: {size}, centre z = {tg.position[2]:+.3f} m{where}"
+
+    def _sync_target_ui(self) -> None:
+        """Target controls and drawing from the Studio's target."""
+        tg = self.studio.target
+        if tg is None:
+            return
+        self._syncing = True
+        try:
+            self.target_type.value = tg.label
+            self.pick_xyz.value = tuple(round(float(v), 3) for v in tg.position)
+            self.target_yaw.value = round(tg.yaw_deg, 1)
+            self.target_w.value = round(tg.size[1] * 100, 1)
+            self.target_h.value = round(tg.size[2] * 100, 1)
+            self.target_d.value = round(tg.size[0] * 100, 1)
+            self.target_h.disabled = tg.kind == "ball"
+            self.target_d.disabled = tg.kind != "chips"
+            self._draw_target()
+        finally:
+            self._syncing = False
+
+    def _on_target_ui(self, what: str) -> None:
+        """Target type, yaw or size changed in the panel (a new type: its default size, same bottom)."""
+        if self._syncing:
+            return
+        with self.lock:
+            tg = self.studio.target
+            if what == "type":
+                kind = {v: k for k, v in config.TARGET_LABELS.items()}[self.target_type.value]
+                new = tg.with_kind(kind)
+            else:
+                size = (float(self.target_d.value) / 100, float(self.target_w.value) / 100,
+                        float(self.target_h.value) / 100)
+                new = scn.Target(tg.kind, size, tg.position, float(self.target_yaw.value))
+                x, y, _ = tg.position
+                new = scn.Target(tg.kind, new.size, (x, y, tg.bottom_z + new.size[2] / 2), new.yaw_deg)
+            self.studio.set_target(new)
+            self._sync_target_ui()
+
+    def _on_place(self):
+        tg = self.studio.place_target_on_table()
+        self._sync_target_ui()
+        self._say(f"{tg.label.lower()} stands on the table: centre ({tg.position[0]:.2f}, {tg.position[1]:.2f}, "
+                  f"{tg.position[2]:.3f})")
 
     # ── drag a block's end point ──
     def _on_point_click(self, block_id: str):
@@ -1670,12 +1905,21 @@ class EditorApp:
             self._edit_gizmo.remove()
         self._edit_gizmo, self._edit = None, None
 
+    def _move_target(self, xyz) -> None:
+        """New target centre (gizmo drag or typed xyz); size, type and yaw stay."""
+        tg = self.studio.target
+        if tg is not None:
+            self.studio.set_target(dataclasses.replace(tg, position=tuple(float(v) for v in xyz)))
+        self._set_ball_label(xyz)
+        self.target_md_text()
+
     def _on_ball(self):
-        self._set_ball_label(self.ball.position)
         if self._syncing:
+            self._set_ball_label(self.ball.position)
             return
         self._syncing = True
         try:
+            self._move_target(self.ball.position)
             self.pick_xyz.value = tuple(round(float(v), 3) for v in self.ball.position)
         finally:
             self._syncing = False
@@ -1686,26 +1930,28 @@ class EditorApp:
         self._syncing = True
         try:
             self.ball.position = np.asarray(self.pick_xyz.value, dtype=float)
-            self._set_ball_label(self.ball.position)
+            self._move_target(self.ball.position)
         finally:
             self._syncing = False
 
     def _on_plan(self):
-        obj = np.asarray(self.ball.position, dtype=float)
+        tg = self.studio.target
+        obj = np.asarray(tg.center, dtype=float)
         self._say("planning ...")
         side, approach, ids = self.studio.plan_pick(obj, float(self.pick_dist.value), self._lift(),
                                                     replace=bool(self.replace_seq.value), arm=self.pick_arm.value)
         self.sel = ids[0]
         self.side = side
         self.arm_dd.value = side
-        self._say(f"planned: {side} arm from the {approach}, object ({obj[0]:.2f}, {obj[1]:.2f}, {obj[2]:.2f}); "
-                  "Play preview to check")
+        over = ", first raised above the table" if self.studio.tl.find(ids[0]).name == "above table" else ""
+        self._say(f"planned: {side} arm from the {approach}{over}, {tg.label.lower()} centre ({obj[0]:.2f}, "
+                  f"{obj[1]:.2f}, {obj[2]:.2f}); Play preview to check")
 
     def _on_pick(self):
         rot = gc.se3_from(self.gizmo.position, self.gizmo.wxyz).rotation
         obj = np.asarray(self.pick_xyz.value, dtype=float)
         self.ball.position = obj
-        self._set_ball_label(obj)
+        self._move_target(obj)
         ids = self.studio.add_pick(self.side, obj, rot, self.pick_dir.value,
                                    float(self.pick_dist.value), self._lift())
         self.sel = ids[0]
@@ -1779,6 +2025,8 @@ class EditorApp:
         self.file_name.value = name                  # Save then writes back to the same file (asks first)
         self.home_md.content = f"Home: **{self.studio.tl.home_label}**"
         self._sync_table_ui()
+        self._follow_pelvis_height()
+        self._sync_target_ui()
         self._draw_scene()
         msg = f"loaded {name} ({len(blocks)} blocks, {self.studio.total_time():.1f} s)"
         if self.studio.scene.table is None:
@@ -1889,7 +2137,7 @@ class EditorApp:
         legs, waist, rpy = state.get("legs"), state.get("waist"), state.get("rpy")
         r = self.balance.evaluate_tilted(arms, legs, waist, rpy)
         # pelvis tilted by the IMU (yaw ignored: the model stays facing +x), lowest sole point on the floor
-        rot, t = r["rot"], np.array([0.0, 0.0, -config.PELVIS_HEIGHT - r["floor_z"]])
+        rot, t = r["rot"], np.array([0.0, 0.0, -config.PELVIS_HEIGHT - r["soles_z"]])
         self.robot_frame.wxyz, self.robot_frame.position = gc.wxyz_of(pin.SE3(rot, t)), t
         if "cmd" in state:                       # playing: the simulated CoM is the planned pose right now
             self._update_com(state["cmd"])
@@ -1935,7 +2183,8 @@ class EditorApp:
             p = parts[name].translation
             prow.append(f"| {label} | {p[0]:+.3f} | {p[1]:+.3f} | {p[2]:+.3f} |")
         lines.append("\n".join(prow))
-        lines.append(f"Pelvis {t[2] + config.PELVIS_HEIGHT:.2f} m above the floor")
+        lines.append(f"Pelvis {t[2] + config.PELVIS_HEIGHT:.3f} m above the soles (leg angles; the floor grid "
+                     f"uses {config.PELVIS_HEIGHT:.3f} m)")
         self.joints_md.content = "\n\n".join(lines)
 
     def _set_robot_view(self, on: bool):

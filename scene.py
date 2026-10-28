@@ -2,19 +2,22 @@
 
 Everything is in the pelvis frame (origin = pelvis, x forward, y left, z up, metres). Scene objects are
 described from the floor (a table is "76.5 cm high"); `pelvis_height` (pelvis origin above the floor,
-config.SCENE_PELVIS_HEIGHT) converts floor heights into pelvis-frame z.
+config.PELVIS_HEIGHT, the same value as the editor's floor grid) converts floor heights into pelvis-frame z.
 
 A scene is a small registry of objects, one per key (KINDS). Each object kind provides
 - `to_json()` / `from_json(d)` / `validate_json(d)`: its entry under "scene" in a sequence file;
 - `obstacles()`: boxes the arms and hands must stay clear of (empty when hidden);
 - `visuals()`: boxes the editor draws.
-To add an object (e.g. a pick target), write a class with the same methods and add it to KINDS.
+Kinds: the table (an obstacle) and the pick target (drawn by the editor, never an obstacle). To add an
+object, write a class with the same methods and add it to KINDS.
 
-Sequence files store the scene under a top-level "scene" key: {"table": {...}}. Files without it (older
-files) have an empty scene: nothing to avoid.
+Sequence files store the scene under a top-level "scene" key: {"table": {...}, "target": {...}}. Files
+without it (older files) have an empty scene: nothing to avoid; files without "target" have no target.
 """
 from dataclasses import dataclass, field, replace
 from typing import Dict, List, Optional, Tuple
+
+import math
 
 import config
 
@@ -59,10 +62,10 @@ class Table:
     height: float = config.TABLE_HEIGHT
     edge_x: float = config.TABLE_EDGE_X
     shift_y: float = config.TABLE_SHIFT_Y
-    pelvis_height: float = config.SCENE_PELVIS_HEIGHT
+    pelvis_height: float = field(default_factory=lambda: config.PELVIS_HEIGHT)   # the value at creation
 
     RANGES = {"height": config.TABLE_HEIGHT_RANGE, "edge_x": config.TABLE_EDGE_X_RANGE,
-              "shift_y": config.TABLE_SHIFT_Y_RANGE, "pelvis_height": config.SCENE_PELVIS_HEIGHT_RANGE}
+              "shift_y": config.TABLE_SHIFT_Y_RANGE, "pelvis_height": config.PELVIS_HEIGHT_RANGE}
 
     def clamped(self) -> "Table":
         """The same table with every value inside its range (what the editor's fields allow)."""
@@ -120,8 +123,118 @@ class Table:
         return cls.validate_json(d)
 
 
+def _vector(d: dict, key: str, where: str, ranges) -> Vec3:
+    v = d.get(key)
+    if not isinstance(v, list) or len(v) != 3:
+        raise ValueError(f"{where}.{key} must be a list of 3 numbers, got {v!r}")
+    return tuple(_number({f"{key}[{i}]": x}, f"{key}[{i}]", where, r) for i, (x, r) in enumerate(zip(v, ranges)))
+
+
+@dataclass(frozen=True)
+class Target:
+    """The object to pick (config.TARGET_TYPES: ball, bottle, chips), standing upright.
+
+    size: (depth x, width y, height z) before the yaw (a bottle: diameter, diameter, height; a ball: its
+    diameter three times); position: its CENTRE in the pelvis frame = the grasp point; yaw_deg: turn about
+    z (0 = facing G1). Without a position it stands on the default table, TARGET_BEHIND_EDGE behind the
+    near edge at y = TARGET_Y. Not an obstacle: the hand closes on it. The editor draws it (with its gizmo),
+    so visuals() is empty."""
+    KEY = "target"
+
+    kind: str = config.TARGET_TYPE
+    size: Optional[Vec3] = None                # None: config.TARGET_SIZES[kind]
+    position: Optional[Vec3] = None            # None: on the default table
+    yaw_deg: float = 0.0
+
+    def __post_init__(self):
+        if self.kind not in config.TARGET_TYPES:
+            raise ValueError(f"target type must be one of {', '.join(config.TARGET_TYPES)}, got {self.kind!r}")
+        if self.size is None:
+            object.__setattr__(self, "size", tuple(config.TARGET_SIZES[self.kind]))
+        object.__setattr__(self, "size", self._shaped(tuple(float(v) for v in self.size)))
+        if self.position is None:
+            t = Table()
+            object.__setattr__(self, "position", (t.edge_x + config.TARGET_BEHIND_EDGE, config.TARGET_Y,
+                                                  t.top_z + self.size[2] / 2))
+        object.__setattr__(self, "position", tuple(float(v) for v in self.position))
+
+    def _shaped(self, size: Vec3) -> Vec3:
+        """A ball is as deep and tall as it is wide, a bottle as deep as it is wide (its diameter)."""
+        if self.kind == "ball":
+            return (size[1], size[1], size[1])
+        if self.kind == "bottle":
+            return (size[1], size[1], size[2])
+        return size
+
+    RANGES = {"size": (config.TARGET_SIZE_RANGE,) * 3,
+              "position": (config.TARGET_X_RANGE, config.TARGET_Y_RANGE, config.TARGET_Z_RANGE)}
+
+    @property
+    def label(self) -> str:
+        return config.TARGET_LABELS[self.kind]
+
+    @property
+    def center(self) -> Vec3:
+        """The grasp point: middle of the bottle's height, centre of the bag, centre of the ball."""
+        return self.position
+
+    @property
+    def bottom_z(self) -> float:
+        return self.position[2] - self.size[2] / 2
+
+    @property
+    def rotation(self):
+        """3x3 rotation of the object (yaw about z), as nested lists."""
+        c, s = math.cos(math.radians(self.yaw_deg)), math.sin(math.radians(self.yaw_deg))
+        return [[c, -s, 0.0], [s, c, 0.0], [0.0, 0.0, 1.0]]
+
+    def with_kind(self, kind: str) -> "Target":
+        """Another type at the same spot with that type's default size, its bottom where it was."""
+        new = Target(kind, None, self.position, self.yaw_deg)
+        x, y, _ = self.position
+        return replace(new, position=(x, y, self.bottom_z + new.size[2] / 2))
+
+    def on_table(self, table: Table) -> "Target":
+        """The same target standing on the table top (x, y kept)."""
+        x, y, _ = self.position
+        return replace(self, position=(x, y, table.top_z + self.size[2] / 2))
+
+    def clamped(self) -> "Target":
+        return Target(self.kind, tuple(_clamp(v, r) for v, r in zip(self.size, self.RANGES["size"])),
+                      tuple(_clamp(v, r) for v, r in zip(self.position, self.RANGES["position"])),
+                      _clamp(self.yaw_deg, config.TARGET_YAW_RANGE_DEG))
+
+    def obstacles(self) -> List[Box]:
+        return []
+
+    def visuals(self) -> List[Box]:
+        return []
+
+    # ── file ──
+    def to_json(self) -> dict:
+        return {"type": self.kind, "size": [round(float(v), 4) for v in self.size],
+                "position": [round(float(v), 4) for v in self.position], "yaw_deg": round(float(self.yaw_deg), 2)}
+
+    @classmethod
+    def validate_json(cls, d, where: str = "scene.target") -> "Target":
+        if not isinstance(d, dict):
+            raise ValueError(f"{where} must be an object")
+        if d.get("type") not in config.TARGET_TYPES:
+            raise ValueError(f"{where}.type must be one of {', '.join(config.TARGET_TYPES)}, got {d.get('type')!r}")
+        lo, hi = config.TARGET_YAW_RANGE_DEG
+        yaw = d.get("yaw_deg")
+        if isinstance(yaw, bool) or not isinstance(yaw, (int, float)) or yaw != yaw or not lo <= yaw <= hi:
+            raise ValueError(f"{where}.yaw_deg must be a number from {lo:g} to {hi:g}, got {yaw!r}")
+        return cls(d["type"], _vector(d, "size", where, cls.RANGES["size"]),
+                   _vector(d, "position", where, cls.RANGES["position"]), float(yaw))
+
+    @classmethod
+    def from_json(cls, d) -> "Target":
+        return cls.validate_json(d)
+
+
 # Registry of scene object kinds: key in the file -> class. Add new kinds here.
-KINDS = {Table.KEY: Table}
+KINDS = {Table.KEY: Table, Target.KEY: Target}
 
 
 @dataclass(frozen=True)
@@ -131,8 +244,8 @@ class Scene:
 
     @classmethod
     def default(cls) -> "Scene":
-        """What the editor starts with: the default table (config.TABLE_*)."""
-        return cls({Table.KEY: Table()})
+        """What the editor starts with: the default table (config.TABLE_*) and a target on it."""
+        return cls({Table.KEY: Table(), Target.KEY: Target()})
 
     def get(self, key: str):
         return self.objects.get(key)
@@ -140,6 +253,10 @@ class Scene:
     @property
     def table(self) -> Optional[Table]:
         return self.objects.get(Table.KEY)
+
+    @property
+    def target(self) -> Optional[Target]:
+        return self.objects.get(Target.KEY)
 
     def with_object(self, obj) -> "Scene":
         """A copy with `obj` added or replaced (by its KEY)."""
