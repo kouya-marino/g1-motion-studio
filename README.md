@@ -87,13 +87,18 @@ Build tab → **Table**: a table in front of G1, drawn in 3D and checked like G1
 - More scene objects are added in `scene.py` (registry `KINDS`).
 
 ## Pick target
-Build tab, top: **Target** = **Ball / Water bottle / Chips** (default: water bottle). Plan pick grasps its
-**centre** (bottle: middle of its height; chips: centre of the bag; ball: its centre) with the usual
-approaches (front / above / side) and orientation variants.
+Build tab, top: **Target** = **Ball / Water bottle / Chips** (default: water bottle). Plan pick grasps the
+bottle at the middle of its height and the ball at its centre (approaches front / above / side); the chips
+bag **lies flat** and is taken **from above** first (above / front / side) at its top centre — with the
+table on, no lower than the hand may reach over the table (capsule 4.5 cm + 2 cm margin; a 5 cm bag's
+top is lower, so the hand stops just above it, which is where a recorded approach should end).
 - Typical sizes, editable under **Target size**: water bottle (500 ml) cylinder 6.5 cm across x 21 cm,
-  chips bag 15 cm wide x 22 cm tall x 5 cm thick standing upright facing G1, ball 5 cm
+  chips bag lying flat 15 cm deep x 22 cm across x 5 cm tall, ball 5 cm
   (`config.TARGET_SIZES`). **Target yaw** turns it about the vertical (0 = facing G1, ±90°).
   Changing the type or size keeps its bottom where it was.
+- **Plan pick can take a while** on the Jetson (valid picks 3–80 s: it tries every arm / approach / hand
+  orientation). The status line shows progress ("trying right/side (14 of 42)") and **Cancel planning**
+  stops it; a safety limit gives up after 3 min (`config.PICK_TIME_LIMIT_S`).
 - Starts **standing on the table top**, 10 cm behind the near edge, y = −0.20 (right of G1).
   **Target centre xyz** and the green gizmo move it freely (x, y, z); **Place on table** stands it on the
   table top again (x, y kept). The line under it says whether it stands on the table, floats above it or

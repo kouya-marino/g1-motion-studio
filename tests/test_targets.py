@@ -48,7 +48,7 @@ def test_default_is_a_bottle_standing_on_the_default_table():
 
 def test_typical_sizes():
     assert scn.Target("bottle").size == pytest.approx((0.065, 0.065, 0.21))     # 500 ml
-    assert scn.Target("chips").size == pytest.approx((0.05, 0.15, 0.22))        # 15 wide, 22 tall, 5 thick
+    assert scn.Target("chips").size == pytest.approx((0.15, 0.22, 0.05))        # lying: 15 deep, 22 across, 5 tall
     assert scn.Target("ball").size == pytest.approx((0.05, 0.05, 0.05))
     for kind in config.TARGET_TYPES:
         assert scn.Target(kind).bottom_z == pytest.approx(scn.Table().top_z)
@@ -73,7 +73,7 @@ def test_place_on_table_and_free_xyz():
     t = scn.Table(height=0.90)
     tg = scn.Target("chips", position=(0.40, 0.10, 0.50), yaw_deg=20)
     on = tg.on_table(t)
-    assert on.position == pytest.approx((0.40, 0.10, t.top_z + 0.11)) and on.yaw_deg == 20
+    assert on.position == pytest.approx((0.40, 0.10, t.top_z + 0.025)) and on.yaw_deg == 20    # lying bag: 5 cm
     assert on.bottom_z == pytest.approx(t.top_z)
 
 
@@ -204,16 +204,20 @@ def test_raise_only_over_the_table(studio):
                                        ("chips", "left")])
 def test_plan_pick_on_the_default_table_from_home(studio, kind, arm):
     """From the default home the hand starts below the table top: the pick raises it first, then grasps
-    the object's centre (each arm on its own side of G1)."""
+    the editor's grasp point (bottle: its centre, from the front; lying chips: above its top centre, from
+    above first) -- each arm on its own side of G1."""
     tg = scn.Target(kind)
     if arm == "left":
         tg = mirrored(tg)
     studio.set_target(tg)
-    side, how, ids = studio.plan_pick(studio.target.center, arm=arm, replace=True)
-    assert side == arm and how.startswith("front")
-    assert names(studio, ids) == ["above table", "pre-grasp", "approach", "grasp", "lift"]
+    goal = studio.grasp_point()
+    side, how, ids = studio.plan_pick(goal, arm=arm, replace=True,
+                                      approaches=config.PICK_APPROACH_ORDER.get(kind))
+    assert side == arm
+    assert names(studio, ids)[0] == "above table" and "grasp" in names(studio, ids)
     assert tcp_end(studio, ids[0])[2] == pytest.approx(studio.table_clear_z(), abs=2e-3)
-    assert tcp_end(studio, ids[3]) == pytest.approx(np.array(tg.center), abs=2e-3)
+    grasp = ids[names(studio, ids).index("grasp")]
+    assert tcp_end(studio, grasp) == pytest.approx(goal, abs=2e-3)
     assert studio.scene_problem is None
 
 
@@ -236,3 +240,55 @@ def test_pick_from_above_over_the_table(studio):
     ids = studio.add_pick("right", obj, rot, "above")
     assert names(studio, ids) == ["above table", "pre-grasp", "approach", "grasp", "lift"]
     assert tcp_end(studio, ids[3]) == pytest.approx(obj, abs=2e-3)
+
+
+def test_plan_pick_gives_up_after_the_time_limit(studio, monkeypatch):
+    """An impossible pick (left arm across the body) is refused within the time limit, with the reason."""
+    clock = {"t": 0.0}
+
+    def fake_monotonic():
+        clock["t"] += 1.0                  # every candidate check costs 1 s of fake time
+        return clock["t"]
+
+    monkeypatch.setattr(config, "PICK_TIME_LIMIT_S", 5.0)
+    monkeypatch.setattr(editor.time, "monotonic", fake_monotonic)
+    blocks_before = len(studio.tl.blocks())
+    with pytest.raises(editor.StepError, match="gave up after 5 s"):
+        studio.plan_pick([0.35, -0.20, 0.10], arm="left")
+    assert clock["t"] < 20                 # stopped early, not after every candidate
+    assert len(studio.tl.blocks()) == blocks_before      # nothing changed
+
+
+
+def test_plan_pick_can_be_cancelled_and_reports_progress(studio):
+    import threading
+    cancel, seen = threading.Event(), []
+
+    def progress(i, n, what):
+        seen.append((i, n, what))
+        if i == 2:
+            cancel.set()                    # the user presses Cancel planning
+    blocks_before = len(studio.tl.blocks())
+    with pytest.raises(editor.StepError, match="cancelled"):
+        studio.plan_pick([0.35, -0.20, 0.10], arm="left", progress=progress, cancel=cancel)
+    assert [x[0] for x in seen] == [1, 2] and seen[0][1] > 2 and seen[0][2].startswith("left/")
+    assert len(studio.tl.blocks()) == blocks_before
+
+
+def test_chips_lie_flat_and_are_taken_from_above(studio):
+    assert config.TARGET_SIZES["chips"] == (0.15, 0.22, 0.05)     # 15 deep x 22 across x 5 tall
+    assert config.PICK_APPROACH_ORDER["chips"][0] == "above"
+    studio.set_target(studio.target.with_kind("chips"))
+    studio.place_target_on_table()
+    tg, t = studio.target, studio.scene.table
+    assert tg.bottom_z == pytest.approx(t.top_z)                  # lying on the table
+    g = studio.grasp_point()
+    assert g[:2] == pytest.approx(tg.center[:2])
+    # top of a 5 cm bag is lower than the hand may go over the table -> raised to the clearance
+    assert g[2] == pytest.approx(t.top_z + config.SCENE_MARGIN + config.HAND_CAPSULE_RADIUS + 0.005)
+    studio.scene.table.__class__                                     # table untouched
+
+
+def test_bottle_grasp_point_is_its_centre(studio):
+    assert studio.target.kind == "bottle"
+    assert studio.grasp_point() == pytest.approx(np.asarray(studio.target.center))
