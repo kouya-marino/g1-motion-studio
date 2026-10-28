@@ -2,6 +2,8 @@
 
 One JSON file per sequence in sequences/. Radians, seconds, metres (pelvis frame). Each step's first
 sample equals the previous step's last (1e-4 rad); both arms have the same sample count per step.
+Optional top-level keys: `timeline` (the editor's editable source) and `scene` (objects around G1,
+e.g. the table; scene.py). Files without them still load.
 """
 import datetime
 import json
@@ -12,6 +14,7 @@ from typing import Dict, List, Optional
 import numpy as np
 
 import config
+import scene as scn
 
 VERSION = 1
 CONTINUITY_TOL = 1e-4
@@ -118,6 +121,11 @@ def validate_sequence(src) -> dict:
         _vec7(home.get(s), f"home.{s}")
     if "timeline" in seq:
         _check_timeline_shape(seq["timeline"])
+    if "scene" in seq:
+        try:
+            scn.Scene.validate_json(seq["scene"])
+        except ValueError as e:
+            raise SequenceError(str(e))
     steps = seq.get("steps")
     if not isinstance(steps, list) or not steps:
         raise SequenceError("the sequence has no steps")
@@ -182,8 +190,20 @@ def step_arrays(step: dict) -> Dict[str, np.ndarray]:
 
 
 def safety_problems(seq: dict, checker=None, max_speed: float = config.MAX_JOINT_SPEED) -> List[str]:
-    """Speed (and, with a CollisionChecker, self-collision) problems of every step, in plain words."""
+    """Speed (and, with a CollisionChecker, self-collision and the sequence's own scene, e.g. its table)
+    problems of every step, in plain words. The checker's scene is restored afterwards."""
     from g1_core import max_speed as peak
+    if checker is not None:
+        try:
+            scene = scn.from_sequence(seq)
+        except ValueError as e:
+            return [str(e)]
+        with checker.using_scene(scene):
+            return _step_problems(seq, checker, max_speed, peak)
+    return _step_problems(seq, None, max_speed, peak)
+
+
+def _step_problems(seq, checker, max_speed, peak) -> List[str]:
     problems = []
     for i, st in enumerate(seq["steps"], start=1):
         arrs = step_arrays(st)

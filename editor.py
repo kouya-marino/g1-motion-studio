@@ -8,7 +8,8 @@ robot: it only writes sequences/*.json, which player.py replays.
 `Studio` holds the sequence logic (no GUI, unit-tested); `EditorApp` is the viser front end.
 A sequence is edited as a two-lane timeline (timeline.py: right and left arm blocks that may overlap);
 every edit rebuilds and re-checks the whole timeline, and it is compiled to the unchanged step format
-on save (the timeline itself is stored alongside, under `timeline`).
+on save (the timeline itself is stored alongside, under `timeline`, and the scene, e.g. the table,
+under `scene`).
 """
 import json
 import math
@@ -29,6 +30,7 @@ import collision
 import config
 import g1_core as gc
 import grasp_export as gx
+import scene as scn
 import sequence as sq
 import timeline as tlm
 from timeline import StepError
@@ -101,14 +103,20 @@ def lane_slider_edits(old, new, blocks) -> List[Tuple[str, float, float]]:
 class Studio:
     """Sequence building without a GUI: the two-lane timeline (right, left), checks, pick helper,
     undo/redo, load/save. Every edit is all or nothing: on failure StepError says why and `tl` is
-    unchanged. `tl` is always built (trajectories filled)."""
+    unchanged. `tl` is always built (trajectories filled).
+
+    `scene` (scene.Scene, e.g. the table) is what the arms must avoid besides the body; every build checks
+    it. It is not part of undo. Changing it re-checks the current timeline: a collision then is kept in
+    `scene_problem` and blocks saving until the table or the moves change."""
 
     PICK_TIME_SCALES = (1.0, 1.5, 2.0)
 
-    def __init__(self, arms: Optional[gc.G1Arms] = None, checker=None):
+    def __init__(self, arms: Optional[gc.G1Arms] = None, checker=None, scene: Optional[scn.Scene] = None):
         self.arms = arms or gc.G1Arms()
         self.cc = checker or collision.CollisionChecker()
-        self.tl: tlm.Timeline = tlm.build(tlm.Timeline(config.HOME), self.arms, self.cc)
+        self.scene = scene if scene is not None else scn.Scene()
+        self.cc.set_scene(self.scene)
+        self.tl: tlm.Timeline = self._mark(tlm.build(tlm.Timeline(config.HOME), self.arms, self.cc))
         self._undo: List[tlm.Timeline] = []
         self._redo: List[tlm.Timeline] = []
         self.load_warning: Optional[str] = None     # set by the last load (a damaged timeline)
@@ -117,13 +125,50 @@ class Studio:
     def home(self) -> Dict[str, np.ndarray]:
         return self.tl.home
 
+    # ── scene (table) ──
+    def _mark(self, built: tlm.Timeline, problem: Optional[str] = None) -> tlm.Timeline:
+        """Remember that `built` was checked against the current scene (and what it hit)."""
+        built.scene_key, built.scene_problem = self.scene.key(), problem
+        return built
+
+    @property
+    def scene_problem(self) -> Optional[str]:
+        """Where the current timeline hits the scene (e.g. "collision at 2.1 s: right hand 1.2 cm from
+        the table top (min 2 cm) (blocks 'lift' R)"), None if clear. Checked once per timeline and scene."""
+        tl = self.tl
+        if tl.scene_key != self.scene.key():
+            q, _ = tlm.sample(tl)
+            hit, frac = self.cc.check_traj(q, body=False)       # the body was checked when it was built
+            problem = None
+            if hit:
+                i = int(round(frac * (len(q[config.SIDES[0]]) - 1)))
+                active = [f"'{b.name}' {b.side[0].upper()}" for b in tl.blocks() if b.i0 <= i <= b.i1]
+                problem = (f"collision at {i / tlm.RATE:.1f} s: {hit}"
+                           + (f" (blocks {', '.join(active)})" if active else ""))
+            self._mark(tl, problem)
+        return tl.scene_problem
+
+    def set_scene(self, scene: scn.Scene) -> Optional[str]:
+        """Use `scene` from now on (always applied: it describes the real world). Returns where the
+        current timeline hits it (see scene_problem), else None."""
+        self._use_scene(scene)
+        return self.scene_problem
+
+    def _use_scene(self, scene: scn.Scene) -> None:
+        self.scene = scene
+        self.cc.set_scene(scene)
+
+    def set_table(self, table: scn.Table) -> Optional[str]:
+        """Replace the table (values clamped to their ranges); see set_scene."""
+        return self.set_scene(self.scene.with_object(table.clamped()))
+
     # ── edit plumbing: build, then remember the old state ──
     def _push(self, built: tlm.Timeline) -> None:
         """Make an already built timeline current (old one onto the undo stack, redo cleared)."""
         self._undo.append(self.tl)
         del self._undo[:-config.UNDO_DEPTH]
         self._redo.clear()
-        self.tl = built
+        self.tl = self._mark(built)                 # built with self.cc, i.e. against the current scene
 
     def _commit(self, new: tlm.Timeline) -> None:
         self._push(tlm.build(new, self.arms, self.cc))      # raises before anything changes
@@ -443,8 +488,12 @@ class Studio:
     def to_sequence(self) -> dict:
         if not self.tl.blocks():
             raise StepError("nothing to save: add a move first")
+        problem = self.scene_problem
+        if problem:
+            raise StepError(f"the sequence hits the table: {problem}. Move the table or change the moves")
         seq = sq.new_sequence(self.home, tlm.compile_steps(self.tl))
         seq["timeline"] = tlm.to_json(self.tl)
+        seq["scene"] = self.scene.to_json()
         return seq
 
     def save(self, name: str) -> str:
@@ -492,11 +541,23 @@ class Studio:
         """Open a saved sequence (its timeline, or for old files the steps back to back). Undoable;
         clears redo. On any failure nothing changes.
 
+        The file's scene (its table) becomes the scene; a file without one has none (no table), as it
+        was checked without. The scene is not undone by Undo.
+
         A stored timeline that cannot be read or built (a damaged file) is replaced by the file's
         steps, which is exactly what the player would play; the returned warning says so (else None)."""
         if not SAFE_NAME.match(name or ""):
             raise StepError("file name: letters, digits, - and _ only")
         seq = sq.validate_sequence(os.path.join(config.SEQUENCE_DIR, name + ".json"))
+        old_scene = self.scene
+        self._use_scene(scn.from_sequence(seq))           # the load is built against the file's scene
+        try:
+            return self._load_built(name, seq)
+        except BaseException:
+            self._use_scene(old_scene)
+            raise
+
+    def _load_built(self, name: str, seq: dict) -> Optional[str]:
         damaged = (KeyError, TypeError, ValueError, AttributeError)    # StepError is a ValueError
         warning = None
         built = None
@@ -653,7 +714,7 @@ class EditorApp:
         from viser.extras import ViserUrdf
         import trimesh
 
-        self.studio = Studio()
+        self.studio = Studio(scene=scn.Scene.default())    # the default table, on
         self.lock = threading.RLock()
         self.q = _copy_q(self.studio.home)
         self.hands = {s: 1.0 for s in config.SIDES}
@@ -727,9 +788,14 @@ class EditorApp:
         # _show_robot runs on the runner's pump thread: own pinocchio Data, so it never races the
         # IK/FK of GUI callbacks that use arm.data
         self._view_data = {s: self.studio.arms[s].model.createData() for s in config.SIDES}
-        self._sig_cache = None                   # (timeline, json of its compiled sequence)
+        self._sig_cache = None                   # (timeline, scene, json of its compiled sequence)
+        self._scene_nodes: Dict[str, object] = {}   # scene object part name -> box handle
+        self._scene_drawn = None                 # (visual boxes, parts drawn red) currently shown
+        self._table_timer: Optional[threading.Timer] = None
+        self._table_syncing = False
         self._robot_view = False                 # 3D model shows the real robot (run or live view)
         self._build_gui()
+        self._sync_table_ui()
         self._update_standing_com()
         self._changed()
         self._refresh(move_gizmo=True)
@@ -770,6 +836,18 @@ class EditorApp:
                                            hint="auto: the arm on the ball's side first")
             self.replace_seq = g.add_checkbox("Replace sequence", True, hint="Off: add the pick at the end of the arm's lane")
             self.plan_btn = g.add_button("Plan pick at ball", color="green")
+            with g.add_folder("Table"):
+                lo_hi = {k: [v * 100 for v in r] for k, r in scn.Table.RANGES.items()}
+                self.table_on = g.add_checkbox("Show table", config.TABLE_SHOWN,
+                                               hint="Off: no table drawn and no table check")
+                self.table_h = g.add_slider("Height (cm)", *lo_hi["height"], 0.5, config.TABLE_HEIGHT * 100,
+                                            hint="Floor to the TOP surface")
+                self.table_edge = g.add_slider("Near edge from waist (cm)", *lo_hi["edge_x"], 1.0,
+                                               config.TABLE_EDGE_X * 100,
+                                               hint="Pelvis origin to the table's near edge, forward (x)")
+                self.table_shift = g.add_slider("Shift left (+) / right (-) (cm)", *lo_hi["shift_y"], 1.0,
+                                                config.TABLE_SHIFT_Y * 100)
+                self.table_md = g.add_markdown("")
             with g.add_folder("Move the hand"):
                 self.arm_dd = g.add_dropdown("Arm", list(config.SIDES), initial_value=self.side)
                 self.xyz = g.add_vector3("Hand xyz (m)", (0.3, -0.2, 0.1), step=0.01)
@@ -856,6 +934,11 @@ class EditorApp:
             with g.add_folder("Settings", expand_by_default=False):
                 self.iface = g.add_text("DDS interface", "eth0")
                 self.use_hands = g.add_checkbox("Use hands", False)
+                self.pelvis_h = g.add_number(
+                    "Pelvis above floor (cm)", config.SCENE_PELVIS_HEIGHT * 100,
+                    min=config.SCENE_PELVIS_HEIGHT_RANGE[0] * 100, max=config.SCENE_PELVIS_HEIGHT_RANGE[1] * 100,
+                    step=0.1, hint="Places the table (its height is from the floor). 70.8 = G1's odometry, "
+                                   "standing in walk mode; check once with a tape")
             with g.add_folder("Info", expand_by_default=False):
                 g.add_markdown(
                     "Origin **(0, 0, 0) = pelvis**; metres: **x** forward, **y** left, **z** up.\n\n"
@@ -910,6 +993,8 @@ class EditorApp:
             h.on_update(lambda _: self._invalidate_dry())
         self.hold_end.on_update(lambda _: setattr(self.ret, "disabled", bool(self.hold_end.value)))
         self.live_view.on_update(lambda _: self._on_live_view())
+        for h in (self.table_on, self.table_h, self.table_edge, self.table_shift, self.pelvis_h):
+            h.on_update(lambda _: self._on_table_ui())
 
     def _lift(self) -> float:
         """Lift height for a pick; 0 = no lift step."""
@@ -1136,11 +1221,13 @@ class EditorApp:
         source = self.studio.tl.source
         self._say("undone" if self.studio.undo() else "nothing to undo")
         self._show_origin(source)
+        self._say_scene_problem()
 
     def _on_redo(self):
         source = self.studio.tl.source
         self._say("redone" if self.studio.redo() else "nothing to redo")
         self._show_origin(source)
+        self._say_scene_problem()
 
     def _show_origin(self, old_source: Optional[str]) -> None:
         """Home label and (when the file it came from changed, e.g. a load undone) "Save as" name
@@ -1154,6 +1241,88 @@ class EditorApp:
         self.studio.set_home(q, label)
         self.home_md.content = f"Home: **{label}**"
         self._say(f"home = {label}")
+
+    # ── scene: the table ──
+    TABLE_COLOR, TABLE_LEG_COLOR = (176, 132, 88), (120, 90, 60)
+
+    def _table_from_ui(self) -> scn.Table:
+        return scn.Table(enabled=bool(self.table_on.value), height=float(self.table_h.value) / 100,
+                         edge_x=float(self.table_edge.value) / 100, shift_y=float(self.table_shift.value) / 100,
+                         pelvis_height=float(self.pelvis_h.value) / 100).clamped()
+
+    def _sync_table_ui(self) -> None:
+        """Table controls and their summary from the Studio's scene. A scene without a table (a file
+        saved without one) unticks Show table and keeps the other values."""
+        t = self.studio.scene.table
+        self._table_syncing = True
+        try:
+            if t is None:
+                self.table_on.value = False
+            else:
+                self.table_on.value = bool(t.enabled)
+                self.table_h.value = round(t.height * 100, 1)
+                self.table_edge.value = round(t.edge_x * 100, 1)
+                self.table_shift.value = round(t.shift_y * 100, 1)
+                self.pelvis_h.value = round(t.pelvis_height * 100, 1)
+        finally:
+            self._table_syncing = False
+        if t is None or not t.enabled:
+            self.table_md.content = "_no table: not drawn, not checked_"
+        else:
+            box = t.top_box()
+            x0, y0 = t.edge_x, t.shift_y - config.TABLE_WIDTH / 2
+            self.table_md.content = (
+                f"Top **z = {t.top_z:+.3f} m** (pelvis frame; pelvis {t.pelvis_height * 100:.1f} cm above the "
+                f"floor), x {x0:.2f} .. {x0 + config.TABLE_DEPTH:.2f} m, y {y0:+.2f} .. "
+                f"{y0 + config.TABLE_WIDTH:+.2f} m. Arms and hands stay {config.SCENE_MARGIN * 100:.0f} cm "
+                f"from the top ({box.size[1] * 100:.0f} x {box.size[0] * 100:.0f} x {box.size[2] * 100:.0f} cm).")
+
+    def _on_table_ui(self) -> None:
+        """Table controls stream values while dragged: apply once they rest (0.3 s)."""
+        if self._table_syncing:
+            return
+        with self.lock:
+            if self._table_timer is not None:
+                self._table_timer.cancel()
+            self._table_timer = threading.Timer(0.3, self._apply_table)
+            self._table_timer.daemon = True
+            self._table_timer.start()
+
+    def _apply_table(self) -> None:
+        with self.lock:
+            problem = self.studio.set_table(self._table_from_ui())
+            self._sync_table_ui()
+            t = self.studio.scene.table
+            if problem:
+                self._say(f"table changed, but the sequence hits it: {problem}. Saving and robot runs are "
+                          "blocked until the table or the moves change")
+            elif t.enabled:
+                self._say(f"table: top {t.height * 100:.1f} cm above the floor (z = {t.top_z:+.3f} m), near edge "
+                          f"{t.edge_x * 100:.0f} cm in front, shifted {t.shift_y * 100:+.0f} cm")
+            else:
+                self._say("table off: not drawn, not checked")
+            self._changed()
+            self._refresh()
+
+    def _say_scene_problem(self) -> None:
+        problem = self.studio.scene_problem
+        if problem:
+            self._say(f"{self.status_text}; the sequence hits the table: {problem}")
+
+    def _draw_scene(self, hit: Optional[str] = None) -> None:
+        """Scene objects as boxes; a part a collision names (e.g. the table top) is drawn red."""
+        boxes = self.studio.scene.visuals()
+        red = tuple(b.name for b in boxes if hit and b.label in hit)
+        if self._scene_drawn == (boxes, red):
+            return
+        self._scene_drawn = (boxes, red)
+        for name in set(self._scene_nodes) - {b.name for b in boxes}:
+            self._scene_nodes.pop(name).remove()
+        for b in boxes:
+            col = self.RED if b.name in red else (self.TABLE_COLOR if b.name.endswith("/top") else self.TABLE_LEG_COLOR)
+            self._scene_nodes[b.name] = self.server.scene.add_box(
+                f"/scene/{b.name}", color=col, dimensions=b.size, position=b.center,
+                opacity=0.85 if b.name.endswith("/top") else None)
 
     # ── helpers ──
     def _say(self, msg: str):
@@ -1199,11 +1368,12 @@ class EditorApp:
             arm = self.studio.arms[s]
             arm.fk(self.q[s])
             wrist = arm.data.oMf[arm.model.getFrameId(f"{s}_wrist_yaw_link")]
-            bad = bool(hit) and f"{s}_inspire_hand" in hit
+            bad = bool(hit) and (f"{s}_inspire_hand" in hit or hit.startswith(f"{s} hand "))
             for c in ("ok", "hit"):
                 h = self.capsules[s][c]
                 h.position, h.wxyz = wrist.translation, gc.wxyz_of(wrist)
                 h.visible = (c == "hit") == bad
+        self._draw_scene(hit)
         tcp = self.studio.arms[self.side].fk(self.q[self.side])
         self.tcp_marker.position = tcp.translation
         self._update_com(self.q)
@@ -1608,7 +1778,11 @@ class EditorApp:
         self.sel = blocks[0].id if blocks else None
         self.file_name.value = name                  # Save then writes back to the same file (asks first)
         self.home_md.content = f"Home: **{self.studio.tl.home_label}**"
+        self._sync_table_ui()
+        self._draw_scene()
         msg = f"loaded {name} ({len(blocks)} blocks, {self.studio.total_time():.1f} s)"
+        if self.studio.scene.table is None:
+            msg += "; no table in this file: table off"
         self._say(f"{msg}. Warning: {warning}" if warning else msg)
 
     def _on_delete_saved(self, client):
@@ -1829,15 +2003,16 @@ class EditorApp:
     def _run_signature(self) -> str:
         # Studio replaces (never mutates) its timeline on every change (home included), so the compiled
         # dense-trajectory JSON is rebuilt only when it changes, not on every keystroke/refresh.
-        tl = self.studio.tl
+        tl, scene = self.studio.tl, self.studio.scene
         c = self._sig_cache
-        if c is None or c[0] is not tl:
+        if c is None or c[0] is not tl or c[1] is not scene:
             try:
                 seq = self.studio.to_sequence()
             except StepError:
                 return ""
-            c = self._sig_cache = (tl, json.dumps([seq["home"], seq["steps"]], sort_keys=True))
-        return c[1] + json.dumps(self._run_args())
+            c = self._sig_cache = (tl, scene, json.dumps([seq["home"], seq["steps"], seq["scene"]],
+                                                         sort_keys=True))
+        return c[2] + json.dumps(self._run_args())
 
     def _on_dry_run(self):
         try:

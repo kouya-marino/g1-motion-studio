@@ -19,8 +19,8 @@ Run the tests: `python -m pytest` (no robot needed).
 
 ## Daily use
 1. **Edit:** `python editor.py`, open http://192.168.100.99:8080. The panel: **Status** and **STOP robot** on top;
-   tabs **Build** (ball → Plan pick, move the hand, Add move, Advanced: joint sliders, manual pick, editor pose as
-   home), **Sequence** (timeline, lane sliders, preview, Undo/Redo, selected-block card; Home; File) and
+   tabs **Build** (ball → Plan pick, Table, move the hand, Add move, Advanced: joint sliders, manual pick, editor
+   pose as home), **Sequence** (timeline, lane sliders, preview, Undo/Redo, selected-block card; Home; File) and
    **Robot** (speed, dry run, play, live view; Settings; Info). Details below.
    - *Pose:* pick the arm, drag the gizmo (the hand follows by IK), type an xyz and press *Move hand to
      xyz*, or use the joint sliders. A red hand capsule and the status line show collisions.
@@ -58,6 +58,29 @@ Run the tests: `python -m pytest` (no robot needed).
    `python player.py sequences/NAME.json --iface eth0 --speed 0.25`, press Enter. Options:
    `--no-hands`, `--no-return`, `--hold-at-end 60` (Ctrl+C releases), `--speed 0.25..1.0`, `--force-start`, `--sim` (unitree_mujoco, not installed yet).
 
+## Table
+Build tab → **Table**: a table in front of G1, drawn in 3D and checked like G1's own body.
+- Top 60 cm wide (across G1, y) x 35 cm deep (x), 3 cm slab, four legs (drawn only).
+- **Show table** (default on; off = not drawn, not checked), **Height** floor to the top surface (50–120 cm,
+  default 76.5), **Near edge from waist** (pelvis origin to the near edge along x, 10–60 cm, default 25),
+  **Shift** left (+) / right (−) (±30 cm, default 0). The panel shows where the top is in the pelvis frame.
+- Heights are from the floor; the editor works in the pelvis frame, so it uses **Pelvis above floor**
+  (Robot → Settings, default 70.8 cm = G1's odometry standing in walk mode, 2026-10-28;
+  `config.SCENE_PELVIS_HEIGHT`). **Check it once with a tape** (floor to the pelvis origin). The floor grid
+  still uses `PELVIS_HEIGHT` (0.76 m, from the leg angles), so the table legs may end a few cm above it.
+- Arm links and hands must stay **≥ 2 cm from the table top** (`SCENE_MARGIN`; legs are not checked).
+  Every check that looks for self-collision also checks the table: Add move, pick helper, timeline edits,
+  Save, dry run / robot run (player preflight) and Export for grasp, e.g. "collision at 2.7 s: right hand
+  1.8 cm from the table top (min 2 cm)". Contact in the preview turns the table top (and a hand) red.
+- Changing the table re-checks the current sequence; if it now hits the table, Save and robot runs are
+  refused until the table or the moves change. The table is not part of Undo.
+- Saved with the sequence under `"scene": {"table": {"enabled", "height", "edge_x", "shift_y",
+  "pelvis_height"}}` (metres). Loading a file restores its table; files without `scene` (older ones) load
+  with the table off, as they were made. The player and Export for grasp check the table the file has.
+- Plan pick from the default home can fail with the table on (the pre-grasp swing passes the near
+  edge): add a move that raises the hand above the table first.
+- More scene objects are added in `scene.py` (registry `KINDS`).
+
 ## Playing from the editor (Robot panel)
 The editor can start `player.py` for you; the player still does every check and ramp.
 1. Stop **g1-armserver** (WebApp Menu → Modules). Remote in hand, 1 m clear.
@@ -92,7 +115,8 @@ The arm server can grasp a bottle or a chips bag with a recorded arm path: it pl
 Nothing is written unless all checks pass (`grasp_export.py`; the arm server repeats the first group at run time):
 - the arm server's checks: version 1, rate > 0, N x 7 trajectories, joint limits, ≤ 3 rad/s, steps join
   (≤ 0.05 rad), the other arm still (≤ 0.02 rad), an approach ends with that hand open (≥ 0.9);
-- Motion Studio's checks: valid sequence file, speed per step, self-collision of both arms;
+- Motion Studio's checks: valid sequence file, speed per step, self-collision of both arms, and the table
+  when the sequence has one (≥ 2 cm from the top);
 - an approach ends in front of G1 (palm centre x ≥ 0.10 m) and on its side (right: y ≤ +0.05 m,
   left: y ≥ −0.05 m), so it never reaches across the body.
 

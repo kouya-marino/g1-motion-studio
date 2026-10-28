@@ -42,6 +42,27 @@ HAND_CAPSULE_LENGTH = 0.14             # m, along the hand (+x of wrist_yaw_link
 COLLISION_MARGIN = 0.02                # m, minimum clearance to the body
 ENV_BOXES = []                         # optional static boxes: [{"center": [x, y, z], "size": [sx, sy, sz]}]
 
+# ── Scene objects (scene.py): the table, shown in the editor and checked like the body ──────────
+# Heights of scene objects are given from the floor; the scene converts them into the pelvis frame
+# with SCENE_PELVIS_HEIGHT (pelvis origin above the floor). 0.708 m = G1's own odometry, standing in
+# walk mode (2026-10-28). It differs from PELVIS_HEIGHT above (0.76 m, from the URDF leg angles, used
+# for the floor grid and the centre of mass). VERIFY once with a tape: floor to the pelvis origin.
+SCENE_PELVIS_HEIGHT = 0.708            # m, editable in the editor (Robot -> Settings), saved per sequence
+SCENE_PELVIS_HEIGHT_RANGE = (0.50, 0.90)
+SCENE_MARGIN = 0.02                    # m, arms and hands stay at least this far from a scene obstacle
+TABLE_WIDTH = 0.60                     # m, across G1 (y)
+TABLE_DEPTH = 0.35                     # m, away from G1 (x)
+TABLE_TOP_THICKNESS = 0.03             # m, top slab (the only part checked for collision)
+TABLE_LEG = 0.04                       # m, square legs (drawn only), inset TABLE_LEG_INSET from the corners
+TABLE_LEG_INSET = 0.03
+TABLE_HEIGHT = 0.765                   # m, floor to the TOP surface
+TABLE_HEIGHT_RANGE = (0.50, 1.20)
+TABLE_EDGE_X = 0.25                    # m, near edge in front of the pelvis origin (x)
+TABLE_EDGE_X_RANGE = (0.10, 0.60)
+TABLE_SHIFT_Y = 0.0                    # m, table centre left (+) / right (-) of G1
+TABLE_SHIFT_Y_RANGE = (-0.30, 0.30)
+TABLE_SHOWN = True                     # the editor starts with the table on
+
 # Relaxed rest posture for the IK null-space pull: G1's arm-server idle pose
 # (humanoid-g1 upper_body/arm_positions.py IdlePosition), mirrored between arms. VERIFY in preview.
 Q_REST = {
