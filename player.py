@@ -26,6 +26,7 @@ import numpy as np
 import collision
 import config
 import g1_core as gc
+import scene
 import sequence as sq
 
 
@@ -286,7 +287,8 @@ def transition_problems(seq: dict, q_meas, checker, back: bool = True):
     problems = []
     now_hit = checker.check(q_meas)
     if now_hit:
-        problems.append(f"the arms are already within {config.COLLISION_MARGIN * 100:.0f} cm of the body: {now_hit}")
+        problems.append(f"the arms are already within {config.COLLISION_MARGIN * 100:.0f} cm of the body or the "
+                        f"table: {now_hit}")
     for name, a, b in moves:
         hit, frac = checker.check_traj({s: gc.joint_traj(a[s], b[s], n) for s in config.SIDES})
         if hit:
@@ -372,6 +374,7 @@ def main(argv=None) -> int:
     try:
         seq = sq.validate_sequence(args.file)
         checker = collision.CollisionChecker()
+        checker.set_scene(scene.from_sequence(seq))    # its table: also for the moves to/from the start
         preflight(seq, checker)
     except (sq.SequenceError, Abort) as e:
         print(e)

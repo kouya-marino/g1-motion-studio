@@ -13,7 +13,8 @@ check passes; the error lists every problem at once:
   limits, speed <= 3 rad/s (frame to frame at `rate`), steps join (<= 0.05 rad), only the side's arm
   moves (other arm <= 0.02 rad from its first frame), an approach ends with that hand >= 0.9 (open),
   metadata matches;
-- Motion Studio's own checks: a valid sequence file, speed per step, self-collision of both arms;
+- Motion Studio's own checks: a valid sequence file, speed per step, self-collision of both arms and,
+  when the sequence has a table (its "scene"), arms and hands >= 2 cm from the table top;
 - approach end pose (forward kinematics, pelvis frame, TCP = palm centre): the hand ends in front of
   G1 (x >= APPROACH_MIN_X) and on its side (right: y <= +SIDE_MARGIN, left: y >= -SIDE_MARGIN), so a
   right approach never reaches across to an object on the left and the other way round.
@@ -204,8 +205,8 @@ def check(seq: dict, obj: str, side: str, role: str, arms=None,
     if not valid:
         return problems, None
     arms = arms or _default_arms()
-    # Motion Studio's checks (per-step speed, both arms' self-collision); a speed already reported by the
-    # server rule is not repeated
+    # Motion Studio's checks (per-step speed, both arms' self-collision, the sequence's own scene such as
+    # its table); a speed already reported by the server rule is not repeated
     for x in sq.safety_problems(seq, checker if checker is not None else _default_checker()):
         if not ("too fast" in x and any(y.startswith("too fast") for y in server)):
             problems.append(x)

@@ -76,6 +76,10 @@ class Timeline:
         # where this state came from, for the GUI after undo/redo (carried along by copy/emptied)
         self.source: Optional[str] = None           # sequence file it was loaded from / saved to
         self.home_label: str = HOME_DEFAULT_LABEL   # how home was set
+        # set by the editor's Studio: the scene (scene.Scene.key()) this built state was checked against,
+        # and the collision found then (None = clear); not carried by copy/emptied (those need a build)
+        self.scene_key: Optional[tuple] = None
+        self.scene_problem: Optional[str] = None
 
     def blocks(self) -> List[Block]:
         """All blocks, by start then side."""
