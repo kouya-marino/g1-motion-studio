@@ -166,14 +166,24 @@ def test_hand_above_table_is_clear(clean_cc, arms):
     assert clean_cc.check(hand_over_table(arms, t, 0.10)) is None
 
 
+def _hand_part(hit: str) -> str:
+    """ "right hand (little finger) 1.1 cm from ..." -> "right hand (little finger)"; the hand model names the
+    hand link, the hand-less model's capsule is just "right hand"."""
+    return hit.split(" touches ")[0] if " touches " in hit else hit.rsplit(" cm from ", 1)[0].rsplit(" ", 1)[0]
+
+
 def test_hand_inside_margin_is_refused(clean_cc, arms):
+    # The hand pointing forward (palm vertical) reaches ~4.4 cm below the palm centre with the hand model
+    # (the little finger's edge, open) as with the old 4.5 cm capsule: the same heights hit.
     t = scn.Table()
     clean_cc.set_scene(table_scene())
-    hit = clean_cc.check(hand_over_table(arms, t, 0.055))      # capsule (r 4.5 cm) 1.0 cm above the top
-    assert hit is not None and hit.startswith("right hand ") and "from the table top (min 2 cm)" in hit
-    assert 0.5 <= float(hit.split()[2]) < 2.0
+    hit = clean_cc.check(hand_over_table(arms, t, 0.055))      # the hand's lowest point ~1 cm above the top
+    assert hit is not None and hit.startswith("right hand") and "from the table top (min 2 cm)" in hit
+    part = _hand_part(hit)
+    assert 0.5 <= float(hit[len(part):].split()[0]) < 2.0
     hit = clean_cc.check(hand_over_table(arms, t, 0.03))
-    assert hit == "right hand touches the table top (min 2 cm)"
+    assert hit == f"{part} touches the table top (min 2 cm)"
+    assert part == ("right hand (little finger)" if config.HANDS_MODEL else "right hand")
 
 
 def test_table_off_means_no_check(clean_cc, arms):

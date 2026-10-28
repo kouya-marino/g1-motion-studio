@@ -23,9 +23,17 @@ def arms():
 REST = {s: np.array(config.Q_REST[s]) for s in config.SIDES}
 
 
-def test_pairs_and_capsules_loaded(cc):
+def test_pairs_and_hands_loaded(cc):
+    # Was test_pairs_and_capsules_loaded: with the hand model (default) the hand is its 13 links' hulls
+    # (palm + 12 finger links), not one capsule; MOTION_STUDIO_HANDS=0 keeps the capsule.
     names = {o.name for o in cc.geom.geometryObjects}
-    assert {"left_inspire_hand", "right_inspire_hand"} <= names
+    if config.HANDS_MODEL:
+        assert {len(cc.hand_parts[s]) for s in config.SIDES} == {13}
+        assert {"L_hand_base_link_0", "R_index_intermediate_0"} <= names
+        assert {cc._name(g) for g in cc.hand_parts["right"]} >= {"right_inspire_hand (palm)",
+                                                                  "right_inspire_hand (thumb)"}
+    else:
+        assert {"left_inspire_hand", "right_inspire_hand"} <= names
     assert cc.n_pairs > 100
 
 

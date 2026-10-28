@@ -211,7 +211,10 @@ def _step_problems(seq, checker, max_speed, peak) -> List[str]:
         if v > max_speed:
             problems.append(f"step {i} ({st['name']}): too fast, {v:.2f} rad/s (limit {max_speed})")
         if checker is not None:
-            hit, frac = checker.check_traj(arrs)
+            n = len(arrs[config.SIDES[0]])               # the hand moves linearly over the step (as the player)
+            hands = {s: np.linspace(st.get("hand_start", {}).get(s, 1.0), st.get("hand_end", {}).get(s, 1.0), n)
+                     for s in config.SIDES}
+            hit, frac = checker.check_traj(arrs, hands=hands)
             if hit:
                 problems.append(f"step {i} ({st['name']}): collision at {frac:.0%} of step: {hit}")
     return problems
