@@ -129,26 +129,46 @@ The editor can start `player.py` for you; the player still does every check and 
    disconnects (Wi-Fi drop, tab closed) or the editor exits, the run is stopped the same way.
 
 ## Export for grasp (arm server sequence grasp)
-The arm server can grasp a bottle or a chips bag with a recorded arm path: it plays
-`<object>_<side>_approach`, does its own grasp from the approach's end pose, lifts, then plays
-`<object>_<side>_carry`. Record those paths here and export them (Sequence tab → File → **Export for grasp**):
+The arm server grasps a bottle or a chips bag in stages, from files recorded here (Sequence tab → File →
+**Export for grasp**). Two kinds: a **sequence** is played as recorded; a **pose** is only its last
+frame: the arm server reaches it with a smooth joint move (any exported sequence works, a one-pose one too).
+
+| Role | File | Kind | Rules |
+|---|---|---|---|
+| approach | `<object>_<side>_approach.json` | sequence | starts near idle, ends with the hand open in front of the object |
+| carry | `<object>_<side>_carry.json` | pose | after the arm server's grasp and lift: where the arm holds the object |
+| serve | `<object>_<side>_serve.json` | pose | where the arm hands the object over (the hand opens in a separate step) |
+| home | `<side>_home.json` (`right_home`, `left_home`) | sequence | **no object**; ends at the arm server's idle pose (the arm server blends into its start from any stage) |
+
 1. Build the path for ONE arm (only that arm may move) and press Save as usual.
-2. Choose **Object** (bottle / chips), **Side** (where the object is, seen from G1: right = right arm +
-   right hand) and **Role** (approach / carry); the panel shows the file name, e.g. `bottle_right_approach.json`.
+2. Choose **Object** (bottle / chips; greyed out for home), **Side** (where the object is, seen from G1:
+   right = right arm + right hand) and **Role**; the panel shows the file name, e.g. `bottle_right_approach.json`
+   or `right_home.json`.
 3. **Export for grasp** writes the current sequence (what Save writes) to `$G1_STACK/assets/grasp_sequences/`
    (`GRASP_SEQUENCE_DIR` overrides). An existing file is replaced only with **Overwrite** ticked (it unticks
-   after each export). The status line shows the path and where the hand ends (pelvis frame), or every problem.
+   after each export). The status line shows the path, where the hand ends (pelvis frame), the stage paths
+   checked and those not checked yet, or every problem.
 
 Nothing is written unless all checks pass (`grasp_export.py`; the arm server repeats the first group at run time):
 - the arm server's checks: version 1, rate > 0, N x 7 trajectories, joint limits, ≤ 3 rad/s, steps join
   (≤ 0.05 rad), the other arm still (≤ 0.02 rad), an approach ends with that hand open (≥ 0.9);
 - Motion Studio's checks: valid sequence file, speed per step, self-collision of both arms, and the table
   when the sequence has one (≥ 1 cm from the top);
-- an approach ends in front of G1 (palm centre x ≥ 0.10 m) and on its side (right: y ≤ +0.05 m,
-  left: y ≥ −0.05 m), so it never reaches across the body.
+- per role: an approach starts within 0.35 rad of the arm server's idle pose (the arm server refuses
+  farther; `config.ARM_SERVER_IDLE`, copied from humanoid-g1 `arm_positions.py` IdlePosition); a home ends
+  at idle (that arm within 0.05 rad); an approach, carry and serve end in front of G1 (palm centre
+  x ≥ 0.10 m) and on its side (right: y ≤ +0.05 m, left: y ≥ −0.05 m), so an arm never reaches across;
+- **stage paths**: the arm server has no collision model and moves between stages with a joint move, so
+  the moves the exported file takes part in are checked here, as a straight line in joint space (both arms,
+  sampled every 0.02 rad), against the body and the table of each of the two files:
+  carry end → serve end (same object), serve end → home start, carry end → home start and approach end →
+  home start (any object), all on the same side. The other end is read from the export folder; a move whose
+  other file is not exported yet is listed as *not checked* (not an error). A hit is reported with the move
+  and where, e.g. `bottle approach -> home: right hand 0.6 cm from the table top (min 1 cm) at 26%`.
+  So export in any order, and re-export (Overwrite) a file whose partner changed to check again.
 
-The file is the sequence plus `object`, `side`, `role`, `source` (the saved sequence it came from; null if
-never saved) and `exported` (time). It is written to a temporary file and renamed.
+The file is the sequence plus `object` (null for home), `side`, `role`, `source` (the saved sequence it came
+from; null if never saved) and `exported` (time). It is written to a temporary file and renamed.
 
 ## Safety (always)
 - Run the player **inside tmux** (a Wi-Fi drop must not kill it mid-motion); keep the **Unitree remote in
