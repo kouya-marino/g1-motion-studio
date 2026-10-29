@@ -69,3 +69,12 @@ def test_parts_follow_the_waist(bal):
     b = bal.parts(HOME, waist=(0.3, 0.0, 0.0), names=names)
     assert np.linalg.norm(a[names[0]].translation - b[names[0]].translation) > 0.05
     assert np.linalg.norm(a[names[1]].translation - b[names[1]].translation) < 1e-9
+
+
+def test_evaluate_frames_batch(bal):
+    """Whole body: one margin per frame, the same as evaluate_tilted (waist as an array is fine)."""
+    frames = [{"arms": HOME}, {"arms": HOME, "waist": np.array([0.0, 0.0, 0.3]), "rpy": (0.0, 0.04)}]
+    m = bal.evaluate_frames(frames)
+    assert m.shape == (2,)
+    assert m[0] == pytest.approx(bal.evaluate(HOME)[3])
+    assert m[1] == pytest.approx(bal.evaluate_tilted(HOME, waist=np.array([0.0, 0.0, 0.3]), rpy=(0.0, 0.04))["margin"])

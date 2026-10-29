@@ -167,3 +167,24 @@ TIMELINE_GRID = 0.1                    # s, new edits snap to this (5 samples at
 TIMELINE_MIN_DURATION = 0.2            # s, shortest block
 UNDO_DEPTH = 20                        # timeline edits kept for undo
 TIMELINE_PORT = 8083                   # timeline web view (iframe in the editor panel)
+
+# ── Whole body tab (wholebody.py, legs.py): design + simulate only, nothing is ever played ─────────
+# Files of the Whole body tab; never read by player.py, the arm server or the arm editor's file list.
+WHOLEBODY_DIR = os.path.join(HERE, "wholebody")
+WB_MIN_DURATION = 0.5                  # s, shortest keyframe (time to move into it)
+WB_MAX_DURATION = 60.0
+# Quasi-static: slow enough that "it would stand still in every frame" means something.
+WB_MAX_LEG_SPEED = 1.0                 # rad/s, each leg joint
+WB_MAX_WAIST_SPEED = 1.0               # rad/s, each waist joint
+WB_MAX_ARM_SPEED = MAX_JOINT_SPEED     # rad/s, each arm joint (as the arm editor)
+WB_MIN_COM_MARGIN = 0.02               # m, CoM floor shadow at least this far inside the support area
+WB_MAX_SOLE_TILT_DEG = 2.0             # deg, each sole against the floor
+WB_FOOT_MOVE_TOL = 0.005               # m, a sole may be this far from its standing spot (joint blends)
+WB_SOLE_OFFSET = (0.035, 0.0, -0.035)  # m, ankle roll link -> middle of the sole (corner spheres' underside)
+WB_IK_ACCEPT_POS = 1e-3                # m, leg IK reached within this ...
+WB_IK_ACCEPT_ROT_DEG = 0.5             # ... and this
+WB_FLOOR_MARGIN = SCENE_MARGIN         # m, every part but the feet stays this far above the floor
+# Presets: pelvis lowered this far (m) from standing, pelvis tilt and spot above the feet kept.
+WB_PRESETS = {"Stand": 0.0, "Half squat": 0.09, "Deep squat": 0.17}
+WB_DROP_MAX = 0.20                     # m, end of the Body height slider (deeper than ~0.18 m the ankle pitch
+                                       # hits its limit with the pelvis tilt kept; the slider refuses it)

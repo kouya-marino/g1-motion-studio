@@ -76,7 +76,8 @@ class Balance:
                 put(f"{s}_{suffix}_joint", v)
             for suffix, v in zip(config.LEG_JOINT_SUFFIXES, legs[s]):
                 put(f"{s}_{suffix}_joint", v)
-        for name, v in zip(("waist_yaw_joint", "waist_roll_joint", "waist_pitch_joint"), waist or (0, 0, 0)):
+        for name, v in zip(("waist_yaw_joint", "waist_roll_joint", "waist_pitch_joint"),
+                           waist if waist is not None else (0, 0, 0)):
             put(name, v)
         return self.fingers.fill(self.model, q, hands)
 
@@ -112,6 +113,12 @@ class Balance:
                 "margin": margin(com_w[:2], hull), "rot": rot,
                 "shadow": rot.T @ np.array([com_w[0], com_w[1], floor_z]),
                 "poly": np.column_stack([hull, np.full(len(hull), floor_z)]) @ rot}
+
+    def evaluate_frames(self, frames: Sequence[dict]) -> np.ndarray:
+        """Margins (m) of many whole-body frames, each {arms, legs, waist, rpy, hands} (the Whole body tab
+        checks every compiled frame this way; rpy = the pelvis tilt that keeps the feet flat)."""
+        return np.array([self.evaluate_tilted(f["arms"], f.get("legs"), f.get("waist"), f.get("rpy"),
+                                              hands=f.get("hands"))["margin"] for f in frames])
 
     def parts(self, arms, legs=None, waist=None, names: Sequence[str] = (), hands=None) -> Dict[str, pin.SE3]:
         """Placement of named URDF links (pelvis frame) for a whole-body pose."""
