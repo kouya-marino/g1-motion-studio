@@ -28,7 +28,9 @@ CARRY = {"right": [0.3777, -0.26359, 0.10511, -0.73683, 1.18743, 0.12902, 0.0321
          "left": [0.36811, 0.25066, -0.07429, -0.67046, -1.28046, 0.12978, -0.15541]}
 IDLE = {s: np.array(config.ARM_SERVER_IDLE[s]) for s in config.SIDES}
 OPEN = {s: 1.0 for s in config.SIDES}
-CLOSED = {"left": 1.0, "right": 0.0}
+def closed(side):
+    """Hands at the end of a pose: the side's hand closed (holding), the other open."""
+    return {s: 0.0 if s == side else 1.0 for s in config.SIDES}
 
 
 @pytest.fixture(scope="module")
@@ -93,7 +95,8 @@ def test_good_approach_exports(side, out, arms, cc):
 
 
 def test_carry_with_closed_hand_exports(out, arms, cc):
-    seq = sq.new_sequence(HOME, [_move("carry", "right", HOME["right"], CARRY["right"], 2.0, CLOSED)])
+    seq = sq.new_sequence(HOME, [_move("carry", "right", HOME["right"], CARRY["right"], 2.0,
+                                       closed("right"))])
     path = export(seq, role="carry", obj="chips", arms=arms, cc=cc)
     assert os.path.basename(path) == "chips_right_carry.json"
     assert json.loads(open(path).read())["source"] is None
@@ -311,7 +314,7 @@ def test_studio_exports_the_current_sequence(out, arms, cc, tmp_path, monkeypatc
 
 def pose(side, q_end, name="pose", hand_end=None):
     """A pose export: the arm moves from home to q_end (only the last frame counts)."""
-    return sq.new_sequence(HOME, [_move(name, side, HOME[side], q_end, 2.0, hand_end or CLOSED)])
+    return sq.new_sequence(HOME, [_move(name, side, HOME[side], q_end, 2.0, hand_end or closed(side))])
 
 
 def home(side, start=None, end=None):
