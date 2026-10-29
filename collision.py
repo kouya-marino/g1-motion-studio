@@ -192,7 +192,7 @@ class CollisionChecker:
 
     def check(self, q_arms: Dict[str, Sequence[float]], body: bool = True) -> Optional[str]:
         """None if the pose is clear, else "linkA <-> linkB" (first pair within the margin) or, for a
-        scene obstacle, e.g. "right hand 1.2 cm from the table top (min 2 cm)". body=False: scene only."""
+        scene obstacle, e.g. "right hand 0.8 cm from the table top (min 1 cm)". body=False: scene only."""
         q = _q_full(self.model, q_arms)
         pin.updateGeometryPlacements(self.model, self.data, self.geom, self.gdata, q)
         if not body or not pin.computeCollisions(self.geom, self.gdata, True):

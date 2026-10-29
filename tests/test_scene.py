@@ -170,10 +170,10 @@ def test_hand_inside_margin_is_refused(clean_cc, arms):
     t = scn.Table()
     clean_cc.set_scene(table_scene())
     hit = clean_cc.check(hand_over_table(arms, t, 0.055))      # capsule (r 4.5 cm) 1.0 cm above the top
-    assert hit is not None and hit.startswith("right hand ") and "from the table top (min 2 cm)" in hit
+    assert hit is not None and hit.startswith("right hand ") and "from the table top (min 1 cm)" in hit
     assert 0.5 <= float(hit.split()[2]) < 2.0
     hit = clean_cc.check(hand_over_table(arms, t, 0.03))
-    assert hit == "right hand touches the table top (min 2 cm)"
+    assert hit == "right hand touches the table top (min 1 cm)"
 
 
 def test_table_off_means_no_check(clean_cc, arms):
@@ -223,7 +223,7 @@ def test_safety_problems_use_the_sequences_table(clean_cc, arms):
     assert sq.safety_problems(seq, clean_cc) == []               # no "scene": no table
     seq["scene"] = table_scene().to_json()
     p = sq.safety_problems(seq, clean_cc)
-    assert len(p) == 1 and "the table top (min 2 cm)" in p[0] and p[0].startswith("step 1 (reach): collision")
+    assert len(p) == 1 and "the table top (min 1 cm)" in p[0] and p[0].startswith("step 1 (reach): collision")
     seq["scene"] = table_scene(enabled=False).to_json()
     assert sq.safety_problems(seq, clean_cc) == []
     assert clean_cc.scene == scn.Scene()                       # the checker's own scene is back
@@ -343,7 +343,7 @@ def test_export_includes_the_table_check(clean_cc, arms, tmp_path):
     assert gx.check(seq, "bottle", "right", "approach", arms, clean_cc)[0] == []
     seq["scene"] = scn.Scene({"table": t}).to_json()
     problems = gx.check(seq, "bottle", "right", "approach", arms, clean_cc)[0]
-    assert any("the table top (min 2 cm)" in p for p in problems)
+    assert any("the table top (min 1 cm)" in p for p in problems)
     with pytest.raises(gx.GraspExportError):
         gx.export(seq, "bottle", "right", "approach", dest_dir=str(tmp_path), arms=arms, checker=clean_cc)
     assert not os.listdir(tmp_path)
