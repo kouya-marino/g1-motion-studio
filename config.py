@@ -153,6 +153,13 @@ LOWSTATE_TIMEOUT = 0.2                 # s without rt/lowstate during playback -
 LOWSTATE_FIRST_TIMEOUT = 5.0           # s to wait for the first rt/lowstate
 SPEED_MIN, SPEED_MAX = 0.25, 1.0       # allowed --speed range
 
+# ── Motor temperatures (display only: the Robot tab and the 3D model; never affects playback) ──────
+# rt/lowstate reports two temperatures per motor (°C); the higher one decides the colour. G1 at rest
+# (2026-10-29): legs 34-47 °C, shoulders 53-60 °C, wrists/waist ~50 °C.
+MOTOR_COUNT = 29                       # body motors in rt/lowstate (legs 0-11, waist 12-14, arms 15-28)
+TEMP_WARN_C = 60                       # orange from here
+TEMP_HOT_C = 75                        # red from here
+
 # ── Inspire hands (G1: serial Modbus via humanoid-g1 inspire_hand, not DDS) ─────────────────
 HUMANOID_G1_DIR = os.environ.get(
     "HUMANOID_G1_DIR", os.path.join(HERE, "..", "humanoid-g1"))   # provides the inspire_hand package

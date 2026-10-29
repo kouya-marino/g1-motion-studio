@@ -100,12 +100,23 @@ class RobotIO:
 
 
 STATE_PERIOD = 1 / 30   # s between STATE lines for the editor's live view (30 Hz)
+MOTOR_PERIOD = 0.5      # s between motor temperature / voltage / error reports inside the STATE lines (2 Hz)
 
 
-def state_dict(io, arms, cmd=None, hand=None) -> dict:
+def motor_info(ms) -> dict:
+    """Display only: per body motor its two temperatures (°C), its voltage, and the non-zero error words
+    {motor index: motorstate}."""
+    n = range(config.MOTOR_COUNT)
+    return {"temp": [[int(v) for v in ms[i].temperature] for i in n],
+            "vol": [round(float(ms[i].vol), 1) for i in n],
+            "err": {i: int(ms[i].motorstate) for i in n if int(ms[i].motorstate)}}
+
+
+def state_dict(io, arms, cmd=None, hand=None, now=None) -> dict:
     """Measured arms (+ waist, legs, IMU roll/pitch/yaw) and, while playing, the commanded arms and (when
     this run drives the hands) the last commanded hand values {side: 0..1}: the hands are not read back, so
-    the editor's live view draws the fingers from it."""
+    the editor's live view draws the fingers from it. Every MOTOR_PERIOD also the motor temperatures,
+    voltages and error words (motor_info; display only, temperatures change slowly)."""
     d = {s: [round(float(v), 4) for v in arms[s]] for s in config.SIDES}
     if cmd is not None:
         d["cmd"] = {s: [round(float(v), 4) for v in cmd[s]] for s in config.SIDES}
@@ -119,6 +130,13 @@ def state_dict(io, arms, cmd=None, hand=None) -> dict:
         imu = getattr(io._state, "imu_state", None)
         if imu is not None:
             d["rpy"] = [round(float(v), 4) for v in imu.rpy]   # pelvis tilt, for the robot's CoM
+        now = time.perf_counter() if now is None else now
+        if now - getattr(io, "_motors_at", float("-inf")) >= MOTOR_PERIOD:
+            try:
+                d.update(motor_info(ms))
+                io._motors_at = now
+            except Exception:                          # display only: never stop the stream (or a run)
+                pass
     return d
 
 
@@ -193,7 +211,7 @@ class Player:
             raise Abort(f"rt/lowstate stopped for more than {config.LOWSTATE_TIMEOUT} s")
         if self.state_out is not None and self.now() - self._last_state_out >= STATE_PERIOD:
             self._last_state_out = self.now()
-            self.state_out(state_dict(self.io, st[1], q, self.last_hand))
+            self.state_out(state_dict(self.io, st[1], q, self.last_hand, now=self._last_state_out))
         if check and weight >= 1.0 and self.last_cmd is not None:
             err = max(np.max(np.abs(st[1][s] - self.last_cmd[s])) for s in config.SIDES)
             if err > config.MAX_TRACKING_ERR:

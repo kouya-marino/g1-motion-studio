@@ -31,6 +31,7 @@ import collision
 import config
 import g1_core as gc
 import grasp_export as gx
+import motor_temps as mt
 import scene as scn
 import sequence as sq
 import timeline as tlm
@@ -869,6 +870,8 @@ class EditorApp:
         self.robot_frame = self.server.scene.add_frame("/robot", show_axes=False)
         self.urdf = ViserUrdf(self.server, urdf, root_node_name="/robot")
         self.urdf_names = list(self.urdf.get_actuated_joint_names())
+        self.motor_tint = mt.TempOverlay(self.server.scene, urdf)   # motor temperatures (display only)
+        self._motors: Optional[dict] = None      # last motor temperatures / voltages / errors (live data)
 
         # The hand: with the hand model the URDF draws it (fingers at the hand values) and a colliding hand
         # gets a red overlay of its collision hulls; the hand-less model draws the collision capsule.
@@ -1099,6 +1102,7 @@ class EditorApp:
 
         # ── Robot: play it on G1 ──
         with tabs.add_tab("Robot"):
+            self.hottest_html = g.add_html(mt.hottest_html(None))
             g.add_markdown("Stop **g1-armserver** first. Dry run, then Play; **STOP** (top) releases the arms.")
             self.speed = g.add_slider("Speed", config.SPEED_MIN, config.SPEED_MAX, 0.05, config.SPEED_MIN)
             self.ret = g.add_checkbox("Return to start", True)
@@ -1109,6 +1113,10 @@ class EditorApp:
             self.run_btn = g.add_button("Play on robot", color="orange", disabled=True)
             self.live_view = g.add_checkbox("Live robot view", False,
                                             hint="3D model follows the real robot (read-only)")
+            self.show_temps = g.add_checkbox("Show temperatures", True,
+                                             hint=f"Tint each motor in the 3D model while the real robot is shown: "
+                                                  f"green, orange from {config.TEMP_WARN_C} °C, red from "
+                                                  f"{config.TEMP_HOT_C} °C or on a motor error (display only)")
             self.robot_md = g.add_markdown("_idle_")
             with g.add_folder("Live joints", expand_by_default=False):
                 self.joints_md = g.add_markdown(self.JOINTS_IDLE)
@@ -1173,6 +1181,7 @@ class EditorApp:
             h.on_update(lambda _: self._invalidate_dry())
         self.hold_end.on_update(lambda _: setattr(self.ret, "disabled", bool(self.hold_end.value)))
         self.live_view.on_update(lambda _: self._on_live_view())
+        self.show_temps.on_update(lambda _: self._tint_motors())
         for h in (self.table_on, self.table_h, self.table_edge, self.table_shift, self.pelvis_h):
             h.on_update(lambda _: self._on_table_ui())
 
@@ -2242,6 +2251,7 @@ class EditorApp:
                 q_full[self.urdf_names.index(name)] = v
         self._fingers_into(q_full, hands)
         self.urdf.update_cfg(q_full)
+        self._show_motors(state)
         for s in list(self._hand_hit_nodes):
             self._show_hand_hit(s, False)        # the overlay belongs to the edit pose
         arms = {s: state[s] for s in config.SIDES}
@@ -2279,17 +2289,20 @@ class EditorApp:
             return
         self._joints_md_at = now
         deg = lambda v: f"{np.degrees(v):+6.1f}"
-        rows = ["| joint (deg) | left | right |", "|---|---:|---:|"]
+        tc = lambda i: mt.temp_cell(getattr(self, "_motors", None), i)    # motor °C, both values
+        rows = ["| joint (deg) | left | right | left °C | right °C |", "|---|---:|---:|---:|---:|"]
         for i, sfx in enumerate(config.ARM_JOINT_SUFFIXES):
-            rows.append(f"| {sfx.replace('_', ' ')} | {deg(state['left'][i])} | {deg(state['right'][i])} |")
+            rows.append(f"| {sfx.replace('_', ' ')} | {deg(state['left'][i])} | {deg(state['right'][i])} "
+                        f"| {tc(mt.ARM_MOTORS['left'][i])} | {tc(mt.ARM_MOTORS['right'][i])} |")
         legs = state.get("legs")
         if legs:
             for i, sfx in enumerate(config.LEG_JOINT_SUFFIXES):
-                rows.append(f"| {sfx.replace('_', ' ')} | {deg(legs['left'][i])} | {deg(legs['right'][i])} |")
+                rows.append(f"| {sfx.replace('_', ' ')} | {deg(legs['left'][i])} | {deg(legs['right'][i])} "
+                            f"| {tc(mt.LEG_MOTORS['left'][i])} | {tc(mt.LEG_MOTORS['right'][i])} |")
+        if state.get("waist"):                   # one waist: its angle and °C in the left columns
+            for k, name in enumerate(("yaw", "roll", "pitch")):
+                rows.append(f"| waist {name} | {deg(state['waist'][k])} | | {tc(mt.WAIST_MOTORS[k])} | |")
         lines = ["\n".join(rows)]
-        if state.get("waist"):
-            w = state["waist"]
-            lines.append(f"**Waist** yaw {deg(w[0])}, roll {deg(w[1])}, pitch {deg(w[2])} deg")
         if state.get("rpy"):
             r = state["rpy"]
             lines.append(f"**Pelvis (IMU)** roll {deg(r[0])}, pitch {deg(r[1])}, yaw {deg(r[2])} deg")
@@ -2304,9 +2317,26 @@ class EditorApp:
                      f"uses {config.PELVIS_HEIGHT:.3f} m)")
         self.joints_md.content = "\n\n".join(lines)
 
+    def _show_motors(self, state: dict) -> None:
+        """Motor temperatures / voltage / errors from a STATE line (only every player.MOTOR_PERIOD carries
+        them): the hottest-motor line and the 3D tint. Display only."""
+        data = mt.parse(state)
+        if data is None or not self._robot_view:
+            return
+        self._motors = data
+        self.hottest_html.content = mt.hottest_html(data)
+        self._tint_motors()
+
+    def _tint_motors(self) -> None:
+        on = self._robot_view and self._motors is not None and self.show_temps.value
+        self.motor_tint.show(mt.bands(self._motors) if on else None)
+
     def _set_robot_view(self, on: bool):
         self._robot_view = on
         if not on:
+            self._motors = None
+            self.hottest_html.content = mt.hottest_html(None)
+            self.motor_tint.hide()
             self.robot_frame.wxyz, self.robot_frame.position = (1.0, 0.0, 0.0, 0.0), (0.0, 0.0, 0.0)
             self.joints_md.content = self.JOINTS_IDLE
             self._refresh(move_gizmo=True)        # back to the edit pose
