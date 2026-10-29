@@ -14,7 +14,7 @@ check passes; the error lists every problem at once:
   moves (other arm <= 0.02 rad from its first frame), an approach ends with that hand >= 0.9 (open),
   metadata matches;
 - Motion Studio's own checks: a valid sequence file, speed per step, self-collision of both arms and,
-  when the sequence has a table (its "scene"), arms and hands >= 2 cm from the table top;
+  when the sequence has a table (its "scene"), arms and hands >= SCENE_MARGIN (1 cm) from the table top;
 - approach end pose (forward kinematics, pelvis frame, TCP = palm centre): the hand ends in front of
   G1 (x >= APPROACH_MIN_X) and on its side (right: y <= +SIDE_MARGIN, left: y >= -SIDE_MARGIN), so a
   right approach never reaches across to an object on the left and the other way round.

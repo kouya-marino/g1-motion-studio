@@ -49,7 +49,8 @@ ENV_BOXES = []                         # optional static boxes: [{"center": [x, 
 # ── Scene objects (scene.py): the table, shown in the editor and checked like the body ──────────
 # Heights of scene objects are given from the floor; the scene converts them into the pelvis frame with
 # PELVIS_HEIGHT (above).
-SCENE_MARGIN = 0.02                    # m, arms and hands stay at least this far from a scene obstacle
+SCENE_MARGIN = 0.01                    # m, arms and hands stay at least this far from a scene obstacle
+                                       # (the table top); 1 cm by the user's choice 2026-10-29 (was 2 cm)
 TABLE_WIDTH = 0.60                     # m, across G1 (y)
 TABLE_DEPTH = 0.35                     # m, away from G1 (x)
 TABLE_TOP_THICKNESS = 0.03             # m, top slab (the only part checked for collision)

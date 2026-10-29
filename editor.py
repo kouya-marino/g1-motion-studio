@@ -136,7 +136,7 @@ class Studio:
     @property
     def scene_problem(self) -> Optional[str]:
         """Where the current timeline hits the scene (e.g. "collision at 2.1 s: right hand 1.2 cm from
-        the table top (min 2 cm) (blocks 'lift' R)"), None if clear. Checked once per timeline and scene."""
+        the table top (min 1 cm) (blocks 'lift' R)"), None if clear. Checked once per timeline and scene."""
         tl = self.tl
         if tl.scene_key != self.scene.key():
             q, _ = tlm.sample(tl)

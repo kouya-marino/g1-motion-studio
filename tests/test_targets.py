@@ -186,7 +186,7 @@ def tcp_end(studio, block_id):
 
 def test_table_clear_z(studio):
     top = studio.scene.table.top_z
-    assert studio.table_clear_z() == pytest.approx(top + 0.02 + 0.045 + 0.05)
+    assert studio.table_clear_z() == pytest.approx(top + config.SCENE_MARGIN + 0.045 + 0.05)
     studio.set_table(scn.Table(enabled=False))
     assert studio.table_clear_z() is None
 

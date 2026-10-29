@@ -71,10 +71,10 @@ Build tab → **Table**: a table in front of G1, drawn in 3D and checked like G1
   table legs stand on the grid. Changing the field moves all of them. The URDF at G1's measured leg
   angles puts the soles 76.3 cm below the pelvis, so the drawn feet end ~5 cm under the grid until the
   tape settles it (Live joints shows "Pelvis … above the soles").
-- Arm links and hands must stay **≥ 2 cm from the table top** (`SCENE_MARGIN`; legs are not checked).
+- Arm links and hands must stay **≥ 1 cm from the table top** (`SCENE_MARGIN`; legs are not checked).
   Every check that looks for self-collision also checks the table: Add move, pick helper, timeline edits,
   Save, dry run / robot run (player preflight) and Export for grasp, e.g. "collision at 2.7 s: right hand
-  1.8 cm from the table top (min 2 cm)". Contact in the preview turns the table top (and a hand) red.
+  0.8 cm from the table top (min 1 cm)". Contact in the preview turns the table top (and a hand) red.
 - Changing the table re-checks the current sequence; if it now hits the table, Save and robot runs are
   refused until the table or the moves change. The table is not part of Undo.
 - Saved with the sequence under `"scene": {"table": {"enabled", "height", "edge_x", "shift_y",
@@ -90,7 +90,7 @@ Build tab → **Table**: a table in front of G1, drawn in 3D and checked like G1
 Build tab, top: **Target** = **Ball / Water bottle / Chips** (default: water bottle). Plan pick grasps the
 bottle at the middle of its height and the ball at its centre (approaches front / above / side); the chips
 bag **lies flat** and is taken **from above** first (above / front / side) at its top centre — with the
-table on, no lower than the hand may reach over the table (capsule 4.5 cm + 2 cm margin; a 5 cm bag's
+table on, no lower than the hand may reach over the table (capsule 4.5 cm + 1 cm margin; a 5 cm bag's
 top is lower, so the hand stops just above it, which is where a recorded approach should end).
 - Typical sizes, editable under **Target size**: water bottle (500 ml) cylinder 6.5 cm across x 21 cm,
   chips bag lying flat 15 cm deep x 22 cm across x 5 cm tall, ball 5 cm
@@ -143,7 +143,7 @@ Nothing is written unless all checks pass (`grasp_export.py`; the arm server rep
 - the arm server's checks: version 1, rate > 0, N x 7 trajectories, joint limits, ≤ 3 rad/s, steps join
   (≤ 0.05 rad), the other arm still (≤ 0.02 rad), an approach ends with that hand open (≥ 0.9);
 - Motion Studio's checks: valid sequence file, speed per step, self-collision of both arms, and the table
-  when the sequence has one (≥ 2 cm from the top);
+  when the sequence has one (≥ 1 cm from the top);
 - an approach ends in front of G1 (palm centre x ≥ 0.10 m) and on its side (right: y ≤ +0.05 m,
   left: y ≥ −0.05 m), so it never reaches across the body.
 
