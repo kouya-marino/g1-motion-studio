@@ -5,7 +5,14 @@ import os
 HERE = os.path.dirname(os.path.abspath(__file__))
 
 # ── Robot model ───────────────────────────────────────────────────────────────────────────────
-URDF_PATH = os.path.join(HERE, "robot", "g1_29dof.urdf")   # VERIFY: links to g1_29dof_rev_1_0.urdf; G1's hardware revision
+# The robot model WITH G1's Inspire RH56DFQ hands (Unitree's g1_29dof_rev_1_0_with_inspire_hand_DFQ.urdf):
+# the hands are drawn, their fingers follow each block's hand value, their mass counts in the centre of mass
+# and their own shapes are the hand's collision geometry (fingers.py, collision.py). MOTION_STUDIO_HANDS=0
+# switches back to the hand-less model (g1_29dof_rev_1_0.urdf, rubber-hand stub) with the hand capsule below.
+HANDS_MODEL = os.environ.get("MOTION_STUDIO_HANDS", "1") != "0"
+URDF_HANDS = os.path.join(HERE, "robot", "g1_29dof_inspire_dfq.urdf")   # links to ..._with_inspire_hand_DFQ.urdf
+URDF_NO_HANDS = os.path.join(HERE, "robot", "g1_29dof.urdf")   # VERIFY: links to g1_29dof_rev_1_0.urdf; G1's hardware revision
+URDF_PATH = URDF_HANDS if HANDS_MODEL else URDF_NO_HANDS
 MESH_DIR = os.path.join(HERE, "robot")                     # package dir that contains meshes/
 ARM_JOINT_SUFFIXES = ("shoulder_pitch", "shoulder_roll", "shoulder_yaw", "elbow",
                       "wrist_roll", "wrist_pitch", "wrist_yaw")  # order of the 7 values per arm
@@ -40,9 +47,16 @@ LEG_JOINT_SUFFIXES = ("hip_pitch", "hip_roll", "hip_yaw", "knee", "ankle_pitch",
 STANDING_LEGS = {"left": [-0.352, -0.019, 0.018, 0.62, -0.312, 0.016],
                  "right": [-0.352, 0.019, -0.018, 0.62, -0.312, -0.016]}
 
-TCP_OFFSET = [0.12, 0.0, 0.0]          # m, wrist_yaw_link -> Inspire palm center. VERIFY
+TCP_OFFSET = [0.12, 0.0, 0.0]          # m, wrist_yaw_link -> Inspire palm center. VERIFY (same with or without
+                                       # the hand model: picks, exports and recorded sequences keep their positions)
+# Hand-less model only (MOTION_STUDIO_HANDS=0): the hand's collision capsule. With the hand model the hand's own
+# link shapes are checked instead. HAND_CAPSULE_RADIUS is also Plan pick's hand clearance over the table
+# (table_clear_z, the chips grasp height) in both models.
 HAND_CAPSULE_RADIUS = 0.045            # m, collision capsule for the Inspire hand. VERIFY
 HAND_CAPSULE_LENGTH = 0.14             # m, along the hand (+x of wrist_yaw_link). VERIFY
+# Mass of ONE Inspire RH56DFQ hand for the centre of mass: the URDF's hand links weigh 0.19 kg each, so
+# fingers.load_model() scales them (masses and inertias) to this. Datasheet value, VERIFY by weighing a hand.
+HAND_MASS_KG = 0.54
 COLLISION_MARGIN = 0.02                # m, minimum clearance to the body
 ENV_BOXES = []                         # optional static boxes: [{"center": [x, y, z], "size": [sx, sy, sz]}]
 

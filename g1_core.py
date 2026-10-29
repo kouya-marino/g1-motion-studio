@@ -2,6 +2,8 @@
 
 One reduced Pinocchio model per arm (every non-arm joint locked at zero), rooted at the pelvis:
 positions in metres in the pelvis frame, +x forward, +y left, +z up. Joints are mapped by name.
+With the Inspire hand model the finger joints are locked too: the arm chain and the TCP
+(config.TCP_OFFSET from wrist_yaw_link) are the same as in the hand-less model.
 """
 from typing import Dict, Optional, Sequence, Tuple
 
@@ -9,6 +11,7 @@ import numpy as np
 import pinocchio as pin
 
 import config
+import fingers
 
 
 def arm_joint_names(side: str):
@@ -16,7 +19,8 @@ def arm_joint_names(side: str):
 
 
 def load_full_model(urdf: str = config.URDF_PATH) -> pin.Model:
-    return pin.buildModelFromUrdf(urdf)
+    """The whole robot; with Inspire hands, each hand weighs config.HAND_MASS_KG (fingers.load_model)."""
+    return fingers.load_model(urdf)
 
 
 class ArmKinematics:

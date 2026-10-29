@@ -3,7 +3,9 @@
 Whole-robot CoM from the URDF masses (Pinocchio) for a pose of the arms, legs and waist, and the
 support area under the feet: the convex hull of the sole corner spheres of both feet. The margin is
 the distance from the CoM's floor shadow to the nearest edge of that area (negative = outside).
-The URDF has no Inspire hands (about 0.5 kg each), so the real CoM sits slightly further out.
+With the Inspire hand model (config.HANDS_MODEL) the hands count with config.HAND_MASS_KG each (the model
+comes from g1_core.load_full_model, e.g. CollisionChecker.model) and their fingers sit at the hand values
+(`hands`, default open). The hand-less model has only Unitree's 0.17 kg rubber-hand stub per wrist.
 
 The floor: the editor's upright model draws the CoM shadow and the support outline on the configured floor
 (z = -config.PELVIS_HEIGHT, the floor grid) by passing floor_z. Without it they lie at the lowest sole point
@@ -17,6 +19,7 @@ import numpy as np
 import pinocchio as pin
 
 import config
+import fingers as fingers_mod
 
 
 def _hull(points: np.ndarray) -> np.ndarray:
@@ -51,8 +54,10 @@ def margin(point_xy: Sequence[float], hull: np.ndarray) -> float:
 
 
 class Balance:
-    def __init__(self, model: pin.Model, geom: pin.GeometryModel):
+    def __init__(self, model: pin.Model, geom: pin.GeometryModel,
+                 fingers: Optional["fingers_mod.Fingers"] = None):
         self.model, self.geom = model, geom
+        self.fingers = fingers if fingers is not None else fingers_mod.Fingers()
         self.data = model.createData()
         self.gdata = pin.GeometryData(geom)
         self.mass = pin.computeTotalMass(model)
@@ -60,7 +65,7 @@ class Balance:
         self._lock = threading.Lock()             # the editor's live view calls in from another thread
 
     def q_full(self, arms: Dict[str, Sequence[float]], legs: Optional[Dict[str, Sequence[float]]] = None,
-               waist: Optional[Sequence[float]] = None) -> np.ndarray:
+               waist: Optional[Sequence[float]] = None, hands: Optional[Dict[str, float]] = None) -> np.ndarray:
         q = pin.neutral(self.model)
         legs = legs or config.STANDING_LEGS
 
@@ -73,15 +78,16 @@ class Balance:
                 put(f"{s}_{suffix}_joint", v)
         for name, v in zip(("waist_yaw_joint", "waist_roll_joint", "waist_pitch_joint"), waist or (0, 0, 0)):
             put(name, v)
-        return q
+        return self.fingers.fill(self.model, q, hands)
 
-    def evaluate(self, arms, legs=None, waist=None,
-                 floor_z: Optional[float] = None) -> Tuple[np.ndarray, np.ndarray, float, float]:
+    def evaluate(self, arms, legs=None, waist=None, floor_z: Optional[float] = None,
+                 hands=None) -> Tuple[np.ndarray, np.ndarray, float, float]:
         """(CoM xyz, support hull (k, 2), floor z, margin m) for a pose, pelvis frame, pelvis upright."""
-        r = self.evaluate_tilted(arms, legs, waist, floor_z=floor_z)
+        r = self.evaluate_tilted(arms, legs, waist, floor_z=floor_z, hands=hands)
         return r["com"], r["hull"], r["floor_z"], r["margin"]
 
-    def evaluate_tilted(self, arms, legs=None, waist=None, rpy=None, floor_z: Optional[float] = None) -> dict:
+    def evaluate_tilted(self, arms, legs=None, waist=None, rpy=None, floor_z: Optional[float] = None,
+                        hands=None) -> dict:
         """CoM and support for a pose with the pelvis tilted by the IMU roll/pitch (yaw ignored).
 
         The margin is measured along gravity. Returned points are in the pelvis frame, so they draw on
@@ -89,8 +95,9 @@ class Balance:
         plus hull (k, 2) and floor_z in the gravity-aligned frame, margin (m, + inside) and rot (pelvis
         orientation: gravity-aligned from pelvis), soles_z (lowest sole point, gravity-aligned).
         floor_z: the floor height to draw on (gravity-aligned; e.g. -config.PELVIS_HEIGHT); None = soles_z.
+        hands: {side: 0..1} finger pose (hand model only; None = open).
         """
-        q = self.q_full(arms, legs, waist)
+        q = self.q_full(arms, legs, waist, hands)
         with self._lock:
             com = pin.centerOfMass(self.model, self.data, q).copy()
             pin.updateGeometryPlacements(self.model, self.data, self.geom, self.gdata, q)
@@ -106,9 +113,9 @@ class Balance:
                 "shadow": rot.T @ np.array([com_w[0], com_w[1], floor_z]),
                 "poly": np.column_stack([hull, np.full(len(hull), floor_z)]) @ rot}
 
-    def parts(self, arms, legs=None, waist=None, names: Sequence[str] = ()) -> Dict[str, pin.SE3]:
+    def parts(self, arms, legs=None, waist=None, names: Sequence[str] = (), hands=None) -> Dict[str, pin.SE3]:
         """Placement of named URDF links (pelvis frame) for a whole-body pose."""
-        q = self.q_full(arms, legs, waist)
+        q = self.q_full(arms, legs, waist, hands)
         with self._lock:
             pin.framesForwardKinematics(self.model, self.data, q)
             return {n: pin.SE3(self.data.oMf[self.model.getFrameId(n)]) for n in names}

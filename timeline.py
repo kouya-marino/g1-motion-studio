@@ -166,8 +166,8 @@ def build(tl: Timeline, arms, checker) -> Timeline:
                                 "make it longer")
             b.traj = traj
             prev_q, prev_b = traj[-1], b
-    q, _ = sample(out)
-    hit, frac = checker.check_traj(q)
+    q, h = sample(out)
+    hit, frac = checker.check_traj(q, hands=h)            # fingers at each sample's hand value
     if hit:
         n = len(q[config.SIDES[0]])
         i = int(round(frac * (n - 1)))

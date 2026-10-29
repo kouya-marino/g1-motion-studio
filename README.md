@@ -14,7 +14,9 @@ Sequences are JSON files in `sequences/` (dense joint trajectories, radians, pel
 ## Setup (already done on G1)
 Everything runs in the g1_stack environment: `source ~/Workspace/prashant/g1_stack/env.sh`.
 Pinocchio 3.7 and coal come with the stack; the editor adds `viser==1.1.1` and `yourdfpy==0.0.60`
-(in `scripts/setup/requirements.txt`). `robot/` links to `third_party/unitree_ros/robots/g1_description`.
+(in `scripts/setup/requirements.txt`). `robot/` links to `third_party/unitree_ros/robots/g1_description`
+(`g1_29dof_inspire_dfq.urdf` = the model with G1's Inspire hands, `g1_29dof.urdf` = without; see *Inspire hands
+in the model*).
 Run the tests: `python -m pytest` (no robot needed).
 
 ## Daily use
@@ -23,8 +25,9 @@ Run the tests: `python -m pytest` (no robot needed).
    pose as home), **Sequence** (timeline, lane sliders, preview, Undo/Redo, selected-block card; Home; File) and
    **Robot** (speed, dry run, play, live view; Settings; Info). Details below.
    - *Pose:* pick the arm, drag the gizmo (the hand follows by IK), type an xyz and press *Move hand to
-     xyz*, or use the joint sliders. A red hand capsule and the status line show collisions.
-   - *Hands:* 1 = open, 0 = closed; stored on the next move.
+     xyz*, or use the joint sliders. A colliding hand turns red (its collision shape) and the status line says
+     what touches, e.g. "right_inspire_hand (thumb) <-> torso_link".
+   - *Hands:* 1 = open, 0 = closed; stored on the next move. The fingers of the 3D model follow the value.
    - *Add move:* name, arms (**right** / **left** / **both**), motion (**joint** = fast free move, **line** =
      straight precise hand path), duration. The move becomes a block at the end of its arm's lane; with *both*,
      one block per lane, both starting at the later lane end so they run together. A move that is too fast
@@ -74,14 +77,14 @@ Build tab → **Table**: a table in front of G1, drawn in 3D and checked like G1
 - Arm links and hands must stay **≥ 1 cm from the table top** (`SCENE_MARGIN`; legs are not checked).
   Every check that looks for self-collision also checks the table: Add move, pick helper, timeline edits,
   Save, dry run / robot run (player preflight) and Export for grasp, e.g. "collision at 2.7 s: right hand
-  0.8 cm from the table top (min 1 cm)". Contact in the preview turns the table top (and a hand) red.
+  (little finger) 0.8 cm from the table top (min 1 cm)". Contact in the preview turns the table top (and a hand) red.
 - Changing the table re-checks the current sequence; if it now hits the table, Save and robot runs are
   refused until the table or the moves change. The table is not part of Undo.
 - Saved with the sequence under `"scene": {"table": {"enabled", "height", "edge_x", "shift_y",
   "pelvis_height"}}` (metres). Loading a file restores its table; files without `scene` (older ones) load
   with the table off, as they were made. The player and Export for grasp check the table the file has.
 - Plan pick over the table starts with an **above table** move (joint, 1.5 s): the palm centre rises to
-  top + 2 cm margin + 4.5 cm hand radius + 5 cm (`PICK_TABLE_CLEARANCE`), so the pre-grasp swing passes
+  top + 1 cm margin + 4.5 cm hand radius + 5 cm (`PICK_TABLE_CLEARANCE`), so the pre-grasp swing passes
   over the near edge instead of brushing it and the hips. Only with the table on, the object above its top
   and the hand below that height; table off: the pick is as before.
 - More scene objects are added in `scene.py` (registry `KINDS`).
@@ -91,7 +94,9 @@ Build tab, top: **Target** = **Ball / Water bottle / Chips** (default: water bot
 bottle at the middle of its height and the ball at its centre (approaches front / above / side); the chips
 bag **lies flat** and is taken **from above** first (above / front / side) at its top centre — with the
 table on, no lower than the hand may reach over the table (capsule 4.5 cm + 1 cm margin; a 5 cm bag's
-top is lower, so the hand stops just above it, which is where a recorded approach should end).
+top is lower, so the hand stops just above it, which is where a recorded approach should end). These two
+heights still use the 4.5 cm radius (`HAND_CAPSULE_RADIUS`) with the hand model; whether the pick passes is
+decided by the hand's real shape (an open hand pointing down reaches 14 cm below the palm centre, a closed one 7 cm).
 - Typical sizes, editable under **Target size**: water bottle (500 ml) cylinder 6.5 cm across x 21 cm,
   chips bag lying flat 15 cm deep x 22 cm across x 5 cm tall, ball 5 cm
   (`config.TARGET_SIZES`). **Target yaw** turns it about the vertical (0 = facing G1, ±90°).
@@ -107,6 +112,34 @@ top is lower, so the hand stops just above it, which is where a recorded approac
 - Saved with the sequence: `"scene": {"target": {"type": "bottle" | "chips" | "ball", "size": [depth x,
   width y, height z], "position": [x, y, z] (centre, pelvis frame), "yaw_deg"}}` (metres, degrees). Files
   without a target load and keep the editor's current one.
+
+## Inspire hands in the model
+The 3D model, the centre of mass and the collision check use Unitree's G1 with **Inspire RH56DFQ hands**
+(`g1_29dof_rev_1_0_with_inspire_hand_DFQ.urdf`, `config.URDF_PATH`). `MOTION_STUDIO_HANDS=0 python editor.py`
+(or the player/tests) switches back to the old hand-less model with its 4.5 cm hand capsule.
+- **Arms unchanged:** the fingers are not arm joints. IK, timelines, sequence files, Export for grasp and the
+  player stay 7 joints per arm; the palm centre (`TCP_OFFSET`, 12 cm in front of the wrist) is where it was,
+  so picks, exports and recorded sequences keep their positions.
+- **Fingers follow the hand value** (1 open, 0 closed) in the editor pose, Play preview, the timeline (the
+  block end shows its hand) and the live view while a run drives the hands (the hands are not measured: with
+  **Use hands** off, or in the read-only live view, they are drawn open). The six driven joints use G1's
+  driver convention (`hands.py`, humanoid-g1 `hand_actions`): register 1000 = open, 0 = closed for little,
+  ring, middle, index, thumb bend and thumb rotation, and "closed" keeps the thumb rotation at 150 (across the
+  palm). A register value maps linearly onto the URDF joint's limits (1000 = straight, 0 = fully bent); the
+  six other finger joints follow the URDF's `<mimic>` tags (`fingers.py`).
+- **Mass:** each hand counts with `HAND_MASS_KG` = 0.54 kg (RH56DFQ datasheet; the URDF says 0.19 kg, the
+  hand-less model had a 0.17 kg rubber-hand stub). The hand links' masses and inertias are scaled to it. The
+  CoM moves a little forward/out with the arms reaching. **Weigh one hand** and set the value.
+- **Collision:** the hand is its palm and 12 finger links, each the convex hull of its mesh, at the finger
+  pose of the moment: open, the fingers reach 14 cm past the palm centre and the thumb sticks out 12 cm
+  sideways; closed, 7 cm and 4 cm (the capsule: 2 cm and 4.5 cm). Same 2 cm
+  rules against the body and the table. Not checked: the links of one hand against each other, and a hand
+  against its own forearm (elbow and wrist links). Messages name the part: "right hand (thumb)".
+- **What is refused changes:** compared with the 14 cm capsule, an open hand pointing down over the table
+  needs ~12 cm more height (closed: ~5 cm); a hand pointing forward over the table is about the same (palm edge ~4.4 cm below
+  the palm centre); hands close together (both arms) can now touch where the capsules passed. Saved files
+  are re-checked when loaded, never changed: `test_both_arm` now collides (the left thumb ends inside the
+  right palm), the others are clear.
 
 ## Playing from the editor (Robot panel)
 The editor can start `player.py` for you; the player still does every check and ramp.
@@ -124,6 +157,7 @@ The editor can start `player.py` for you; the player still does every check and 
 **Live robot view** (read-only, also while the arm server runs) shows the whole robot at 30 Hz: arms, waist,
    legs and the pelvis tilt from the IMU (feet kept on the floor; walking and turning are not shown).
    **Live joints** lists all 29 joint angles, the IMU and where the hands, feet, torso and head are.
+   The fingers show the hand values the player sends (only with **Use hands**), else open.
    Centre of mass: grey = standing normally, red = simulated (planned pose during a run), blue = the robot.
 7. **STOP** at any time releases the arms smoothly over 3 s (same as Ctrl+C). If the last browser
    disconnects (Wi-Fi drop, tab closed) or the editor exits, the run is stopped the same way.
@@ -168,7 +202,9 @@ never saved) and `exported` (time). It is written to a temporary file and rename
       fully, closes to a fist. Swap `LEFT_HAND_PORT`/`RIGHT_HAND_PORT` in `g1_stack/config/humanoid-g1.env`
       if reversed; report a reversed direction.
 - [ ] `TCP_OFFSET` (0.12 m along the hand) measured from the wrist to the palm centre.
-- [ ] Hand capsule (radius 4.5 cm, length 14 cm) covers the real hand.
+- [ ] Hand model matches the real hand: fingers open/close and the thumb rotates across the palm as in the
+      preview (`hands_test.py` next to the editor at the same value); hand weight (`HAND_MASS_KG` 0.54 kg,
+      datasheet). Hand-less model only: the capsule (radius 4.5 cm, length 14 cm) covers the real hand.
 - [ ] `Q_REST` (from the arm server's idle pose) looks relaxed in the preview.
 - [ ] Example pick reaches within 2 cm of a measured object position.
 - [ ] Pelvis height (`PELVIS_HEIGHT` 0.708 m, odometry): tape, floor to the pelvis origin, standing.
@@ -182,7 +218,8 @@ never saved) and `exported` (time). It is written to a temporary file and rename
   DDS `rt/inspire/cmd`. Writes run in a background thread so they never stall the control loop.
 - IK: the posture pull uses the exact null-space projector, and a posture-free solve finishes when the
   pull would cost convergence; "reached" means within 1 mm / 0.5°.
-- Collision: links up to two joints apart are not checked (they sit within 2 cm by design).
+- Collision: links up to two joints apart are not checked (they sit within 2 cm by design); nor the links of
+  one hand against each other or a hand against its own forearm.
 
 ## Troubleshooting
 | Symptom | Fix |
@@ -199,4 +236,6 @@ never saved) and `exported` (time). It is written to a temporary file and rename
 
 Measured on G1 (2026-10-22): IK 8–9 ms per full solve from a nearby start (200/200 round trips per arm
 within 1 mm / 0.5°); collision check 3.0 ms per pose (430 pairs); control loop at 250 Hz with no overruns
-(fake I/O; re-check after the first real run).
+(fake I/O; re-check after the first real run). With the hand model (2026-10-28, same poses): 3.8 instead of
+2.9 ms per random pose, 1.3 instead of 1.05 ms per collision-free pose near home (1364 pairs, the hand pairs
+behind a bounding-sphere test; exact hulls, not simplified). Loading the checker takes 2.7 s instead of 1.2 s.

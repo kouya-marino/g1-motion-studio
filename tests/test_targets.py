@@ -234,9 +234,16 @@ def test_plan_pick_with_the_table_off_is_unchanged(studio):
 
 
 def test_pick_from_above_over_the_table(studio):
-    """The "above" approach (hand pointing down) also starts by raising the hand, pointing forward."""
+    """The "above" approach (hand pointing down) also starts by raising the hand, pointing forward.
+    With the hand model the open fingers (14 cm past the palm centre, the capsule 2 cm) sweep through the
+    table top while the hand turns down from the raised pose: this pick is refused with that reason; the
+    hand-less model (capsule) still makes it."""
     obj = np.array([0.30, -0.10, studio.scene.table.top_z + 0.08])
     rot = studio.hand_rotation("right", "above") @ pin.utils.rotate("x", np.radians(-90))
+    if config.HANDS_MODEL:
+        with pytest.raises(editor.StepError, match=r"right hand \(.*\) .*the table top"):
+            studio.add_pick("right", obj, rot, "above")
+        return
     ids = studio.add_pick("right", obj, rot, "above")
     assert names(studio, ids) == ["above table", "pre-grasp", "approach", "grasp", "lift"]
     assert tcp_end(studio, ids[3]) == pytest.approx(obj, abs=2e-3)

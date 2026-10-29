@@ -139,8 +139,8 @@ class Studio:
         the table top (min 1 cm) (blocks 'lift' R)"), None if clear. Checked once per timeline and scene."""
         tl = self.tl
         if tl.scene_key != self.scene.key():
-            q, _ = tlm.sample(tl)
-            hit, frac = self.cc.check_traj(q, body=False)       # the body was checked when it was built
+            q, h = tlm.sample(tl)
+            hit, frac = self.cc.check_traj(q, body=False, hands=h)   # the body was checked when it was built
             problem = None
             if hit:
                 i = int(round(frac * (len(q[config.SIDES[0]]) - 1)))
@@ -332,8 +332,10 @@ class Studio:
         straight joint move clears the body and the table (other arm where its lane ends) are returned,
         most direct first. The same for every approach and hand orientation: cached per start and scene."""
         other = [s for s in config.SIDES if s != arm][0]
-        q_other = self.lane_end_pose(other, base)[0]
-        key = (arm, tuple(np.round(q_prev, 9)), tuple(np.round(q_other, 9)), self.scene.key())
+        q_other, h_other = self.lane_end_pose(other, base)
+        hands = {arm: self.lane_end_pose(arm, base)[1], other: h_other}      # fingers as the lanes end
+        key = (arm, tuple(np.round(q_prev, 9)), tuple(np.round(q_other, 9)), self.scene.key(),
+               tuple(sorted(hands.items())))
         if self._raise_cache[0] == key:
             return self._raise_cache[1]
         z, t, a = self.table_clear_z(), self.scene.table, self.arms[arm]
@@ -347,7 +349,7 @@ class Studio:
                 continue
             n = gc.n_samples(1.5)
             path = {arm: gc.joint_traj(q_prev, q, n), other: np.tile(q_other, (n, 1))}
-            if self.cc.check_traj(path)[0] is None:
+            if self.cc.check_traj(path, hands=hands)[0] is None:
                 out.append(q)
         self._raise_cache = (key, out)
         return out
@@ -861,16 +863,21 @@ class EditorApp:
         self.urdf = ViserUrdf(self.server, urdf, root_node_name="/robot")
         self.urdf_names = list(self.urdf.get_actuated_joint_names())
 
-        cap = trimesh.creation.capsule(height=max(config.HAND_CAPSULE_LENGTH - 2 * config.HAND_CAPSULE_RADIUS, 1e-3),
-                                       radius=config.HAND_CAPSULE_RADIUS, count=[12, 12])
-        cap.apply_transform(trimesh.transformations.rotation_matrix(np.pi / 2, [0, 1, 0]))
-        cap.apply_translation([config.HAND_CAPSULE_LENGTH / 2, 0, 0])
+        # The hand: with the hand model the URDF draws it (fingers at the hand values) and a colliding hand
+        # gets a red overlay of its collision hulls; the hand-less model draws the collision capsule.
+        self.fingers = self.studio.cc.fingers
         self.capsules = {}
-        for s in config.SIDES:
-            self.capsules[s] = {
-                c: self.server.scene.add_mesh_simple(f"/hands/{s}_{c}", cap.vertices, cap.faces,
-                                                     color=col, opacity=0.6, visible=(c == "ok"))
-                for c, col in (("ok", self.BLUE), ("hit", self.RED))}
+        self._hand_hit_nodes: Dict[str, object] = {}
+        if not self.fingers.present:
+            cap = trimesh.creation.capsule(height=max(config.HAND_CAPSULE_LENGTH - 2 * config.HAND_CAPSULE_RADIUS, 1e-3),
+                                           radius=config.HAND_CAPSULE_RADIUS, count=[12, 12])
+            cap.apply_transform(trimesh.transformations.rotation_matrix(np.pi / 2, [0, 1, 0]))
+            cap.apply_translation([config.HAND_CAPSULE_LENGTH / 2, 0, 0])
+            for s in config.SIDES:
+                self.capsules[s] = {
+                    c: self.server.scene.add_mesh_simple(f"/hands/{s}_{c}", cap.vertices, cap.faces,
+                                                         color=col, opacity=0.6, visible=(c == "ok"))
+                    for c, col in (("ok", self.BLUE), ("hit", self.RED))}
         self.tcp_marker = self.server.scene.add_icosphere("/tcp", radius=0.012, color=(255, 200, 0))
         # Pick target (ball / bottle / chips): drag its gizmo (at the object's centre = the grasp point) to
         # where the object is, then "Plan pick" (translation only; the yaw is a slider).
@@ -883,7 +890,7 @@ class EditorApp:
         self._label_lock = threading.Lock()
         self._draw_target()
         self.gizmo = self.server.scene.add_transform_controls("/target", scale=0.15)
-        self.balance = balance.Balance(self.studio.cc.model, self.studio.cc.geom)
+        self.balance = balance.Balance(self.studio.cc.model, self.studio.cc.geom, self.studio.cc.fingers)
         self._com_info = {}                      # "sim" / "robot" -> (com, margin) of the last drawing
         self._com_nodes = {}                     # "sim" / "robot" -> ball + shadow handles, last redraw
         self._com_md_at = 0.0
@@ -1114,7 +1121,7 @@ class EditorApp:
         for i, sl in enumerate(self.sliders):
             sl.on_update(lambda _, i=i: self._on_slider(i))
         for s, sl in self.hand_sliders.items():
-            sl.on_update(lambda _, s=s: self.hands.__setitem__(s, float(self.hand_sliders[s].value)))
+            sl.on_update(lambda _, s=s: self._on_hand_slider(s))
         self.add_btn.on_click(lambda _: self._guard(self._on_add, None))
         self.pick_btn.on_click(lambda _: self._guard(self._on_pick, None))
         self.plan_btn.on_click(lambda _: self._guard(self._on_plan, None))
@@ -1170,7 +1177,7 @@ class EditorApp:
                  "robot": ((40, 110, 230), "robot CoM", np.array([0.0, 0.04, -0.05]))}
 
     def _update_com(self, arms, legs=None, waist=None, rpy=None, which: str = "sim",
-                    result: Optional[dict] = None, pose=None) -> None:
+                    result: Optional[dict] = None, pose=None, hands=None) -> None:
         """CoM ball, its floor shadow (along gravity), the support area and the margin (display only).
 
         which = "stand": the reference, G1 standing normally with its default arms (config.HOME);
@@ -1178,6 +1185,7 @@ class EditorApp:
         "robot": the measured arms, legs, waist and IMU tilt.
         result: evaluate_tilted() of this pose if already computed; pose: (R, t) pelvis in the scene
         (live view: tilted model), else the pelvis is the scene origin. Numbers stay in the pelvis frame.
+        hands: {side: 0..1} finger pose of the hand model (None = open).
         """
         if getattr(self, "show_com", None) is None or not self.show_com.value:
             return
@@ -1185,7 +1193,7 @@ class EditorApp:
             r = result
         else:                                    # the upright model: shadow and outline on the floor grid
             r = self.balance.evaluate_tilted(arms, legs, waist, rpy,
-                                             floor_z=-config.PELVIS_HEIGHT if pose is None else None)
+                                             floor_z=-config.PELVIS_HEIGHT if pose is None else None, hands=hands)
         com, m = r["com"], r["margin"]
         rot, t = pose if pose is not None else (np.eye(3), np.zeros(3))
         com_s = rot @ com + t                    # where to draw it
@@ -1529,11 +1537,36 @@ class EditorApp:
                 if name in self.urdf_names:
                     q_full[self.urdf_names.index(name)] = v
 
+    def _fingers_into(self, q_full: np.ndarray, hands: Optional[Dict[str, float]]) -> None:
+        """Driven finger joints of the hand model at the hand values (None = open); the 3D model (yourdfpy)
+        moves the <mimic> joints itself. No-op for the hand-less model."""
+        for s in config.SIDES:
+            for name, v in self.fingers.driven(s, (hands or {}).get(s, 1.0)).items():
+                if name in self.urdf_names:
+                    q_full[self.urdf_names.index(name)] = v
+
+    def _on_hand_slider(self, s: str) -> None:
+        with self.lock:
+            self.hands[s] = float(self.hand_sliders[s].value)
+            if not self._playing:
+                self._refresh()                  # fingers, collision and CoM follow the hand value
+
+    def _show_hand_hit(self, s: str, bad: bool) -> None:
+        """Hand model: a red overlay of the hand's collision hulls while that hand collides (last check)."""
+        node = self._hand_hit_nodes.pop(s, None)
+        if node is not None:
+            node.remove()
+        if bad:
+            mesh = self.studio.cc.hand_mesh(s)
+            if mesh is not None:
+                self._hand_hit_nodes[s] = self.server.scene.add_mesh_simple(
+                    f"/hands/{s}_hit", mesh[0], mesh[1], color=self.RED, opacity=0.6)
+
     def _refresh(self, move_gizmo: bool = False):
-        """Model, capsules, markers, sliders and collision tint from self.q."""
+        """Model, fingers, capsules, markers, sliders and collision tint from self.q and self.hands."""
         if self._robot_view:
             if self.runner.mode != "play":
-                self._update_com(self.q)         # live view: the simulated CoM is the editor pose
+                self._update_com(self.q, hands=self.hands)   # live view: the simulated CoM is the editor pose
             return                               # the model shows the real robot right now
         q_full = np.zeros(len(self.urdf_names))
         self._legs_into(q_full)
@@ -1541,13 +1574,18 @@ class EditorApp:
             for name, v in zip(gc.arm_joint_names(s), self.q[s]):
                 if name in self.urdf_names:
                     q_full[self.urdf_names.index(name)] = v
+        self._fingers_into(q_full, self.hands)
         self.urdf.update_cfg(q_full)
-        hit = None if self._playing else self.studio.cc.check(self.q)   # steps were checked when built
+        # steps were checked when built
+        hit = None if self._playing else self.studio.cc.check(self.q, hands=self.hands)
         for s in config.SIDES:
+            bad = bool(hit) and (f"{s}_inspire_hand" in hit or hit.startswith(f"{s} hand "))
+            if not self.capsules:
+                self._show_hand_hit(s, bad)
+                continue
             arm = self.studio.arms[s]
             arm.fk(self.q[s])
             wrist = arm.data.oMf[arm.model.getFrameId(f"{s}_wrist_yaw_link")]
-            bad = bool(hit) and (f"{s}_inspire_hand" in hit or hit.startswith(f"{s} hand "))
             for c in ("ok", "hit"):
                 h = self.capsules[s][c]
                 h.position, h.wxyz = wrist.translation, gc.wxyz_of(wrist)
@@ -1555,7 +1593,7 @@ class EditorApp:
         self._draw_scene(hit)
         tcp = self.studio.arms[self.side].fk(self.q[self.side])
         self.tcp_marker.position = tcp.translation
-        self._update_com(self.q)
+        self._update_com(self.q, hands=self.hands)
         self._clear_robot_com_if_idle()
         if move_gizmo:
             self.gizmo.position, self.gizmo.wxyz = tcp.translation, gc.wxyz_of(tcp)
@@ -1757,7 +1795,7 @@ class EditorApp:
             q, ok = self.studio.arms[self.side].solve(target, self.q[self.side], max_iter=config.IK_LIVE_ITER)
             self.q[self.side] = q
             self._refresh()
-            if not self.studio.cc.check(self.q):
+            if not self.studio.cc.check(self.q, hands=self.hands):
                 self._say("ok" if ok else "target not reached (out of reach?)")
 
     def _on_slider(self, i: int):
@@ -1766,7 +1804,7 @@ class EditorApp:
         with self.lock:
             self.q[self.side][i] = float(self.sliders[i].value)
             self._refresh(move_gizmo=True)
-            if not self.studio.cc.check(self.q):
+            if not self.studio.cc.check(self.q, hands=self.hands):
                 self._say("ok")
 
     def _on_move_xyz(self):
@@ -1779,7 +1817,7 @@ class EditorApp:
                 return
             self.q[self.side] = q
             self._refresh(move_gizmo=True)
-            if not self.studio.cc.check(self.q):
+            if not self.studio.cc.check(self.q, hands=self.hands):
                 self._say("moved")
 
     def _on_add(self):
@@ -2110,9 +2148,10 @@ class EditorApp:
             return
         threading.Thread(target=self._play, daemon=True).start()
 
-    def _animate(self, frames, duration: float, on_time=None):
+    def _animate(self, frames, duration: float, on_time=None, hands=None):
         """Show frames ({side: (n, 7)}) evenly over `duration` seconds in real time (frame k at k*dt);
-        on_time(t) is called about 20 times a second (and on the last frame)."""
+        on_time(t) is called about 20 times a second (and on the last frame). hands: {side: (n,)} hand
+        values per frame (the fingers follow), None = keep self.hands."""
         n = len(frames["left"])
         dt = duration / max(n - 1, 1)
         t0 = time.perf_counter()
@@ -2122,6 +2161,8 @@ class EditorApp:
             if delay > 0:
                 time.sleep(delay)
             self.q = {s: frames[s][k] for s in config.SIDES}
+            if hands is not None:
+                self.hands = {s: float(hands[s][k]) for s in config.SIDES}
             self._refresh(move_gizmo=True)
             now = time.perf_counter()
             if on_time is not None and (now - last >= 0.05 or k == n - 1):
@@ -2133,15 +2174,16 @@ class EditorApp:
         moves on the timeline page), hold the end, and (Return to start ticked) glide back to home like
         the player; then back to the edit pose."""
         self._playing = True
-        saved = _copy_q(self.q)
+        saved, saved_hands = _copy_q(self.q), dict(self.hands)
         tl = self.studio.tl
         home = _copy_q(tl.home)
         try:
             self._say("preview: home")
+            self.hands = {s: 1.0 for s in config.SIDES}          # a timeline starts with open hands
             self._animate({s: np.tile(home[s], (2, 1)) for s in config.SIDES}, 1.0)
-            arms, _ = tlm.sample(tl)
+            arms, hands = tlm.sample(tl)
             self._say(f"preview: timeline ({tl.total_time():.1f} s)")
-            self._animate(arms, tl.total_time(), on_time=self.timeline_server.playhead)
+            self._animate(arms, tl.total_time(), on_time=self.timeline_server.playhead, hands=hands)
             end = _copy_q(self.q)
             self._say("preview: hold")
             self._animate({s: np.tile(end[s], (2, 1)) for s in config.SIDES}, 1.0)
@@ -2150,22 +2192,25 @@ class EditorApp:
                 self._say("preview: back to home")
                 n = gc.n_samples(config.MOVE_TO_START_S)
                 back = {s: gc.joint_traj(end[s], home[s], n) for s in config.SIDES}
-                hit, frac = self.studio.cc.check_traj(back)
+                hit, frac = self.studio.cc.check_traj(back, hands=self.hands)
                 if hit:
                     warn = f"return to start collides at {frac:.0%}: {hit} (add a move back toward home)"
                 self._animate(back, config.MOVE_TO_START_S)
             self._say(warn or "preview done")
         finally:
             self.timeline_server.playhead(None)
-            self.q = saved
+            self.q, self.hands = saved, saved_hands
             self._refresh(move_gizmo=True)
             self._playing = False
 
     # ── robot ──
     def _show_robot(self, state: dict):
-        """Draw the measured pose (arms + waist) from the player's STATE lines."""
+        """Draw the measured pose (arms + waist) from the player's STATE lines. The hands are not measured:
+        the fingers show the hand values the player sends ("hand", only while a run drives the hands),
+        else open."""
         if not self._robot_view:
             return
+        hands = state.get("hand")
         q_full = np.zeros(len(self.urdf_names))
         for s in config.SIDES:
             for name, v in zip(gc.arm_joint_names(s), state[s]):
@@ -2175,18 +2220,23 @@ class EditorApp:
         for name, v in zip(("waist_yaw_joint", "waist_roll_joint", "waist_pitch_joint"), state.get("waist", [])):
             if name in self.urdf_names:
                 q_full[self.urdf_names.index(name)] = v
+        self._fingers_into(q_full, hands)
         self.urdf.update_cfg(q_full)
+        for s in list(self._hand_hit_nodes):
+            self._show_hand_hit(s, False)        # the overlay belongs to the edit pose
         arms = {s: state[s] for s in config.SIDES}
         legs, waist, rpy = state.get("legs"), state.get("waist"), state.get("rpy")
-        r = self.balance.evaluate_tilted(arms, legs, waist, rpy)
+        r = self.balance.evaluate_tilted(arms, legs, waist, rpy, hands=hands)
         # pelvis tilted by the IMU (yaw ignored: the model stays facing +x), lowest sole point on the floor
         rot, t = r["rot"], np.array([0.0, 0.0, -config.PELVIS_HEIGHT - r["soles_z"]])
         self.robot_frame.wxyz, self.robot_frame.position = gc.wxyz_of(pin.SE3(rot, t)), t
         if "cmd" in state:                       # playing: the simulated CoM is the planned pose right now
-            self._update_com(state["cmd"])
+            self._update_com(state["cmd"], hands=hands)
         self._update_com(arms, legs, waist, rpy, which="robot", result=r, pose=(rot, t))
-        parts = self.balance.parts(arms, legs, waist, self.PART_FRAMES)
+        parts = self.balance.parts(arms, legs, waist, self.PART_FRAMES, hands=hands)
         for s in config.SIDES:                   # whole-body FK: the hands follow the waist too
+            if not self.capsules:
+                break
             wrist = parts[f"{s}_wrist_yaw_link"]
             for c in ("ok", "hit"):
                 h = self.capsules[s][c]
@@ -2194,7 +2244,11 @@ class EditorApp:
                 h.visible = c == "ok"
         self._joints_table(state, parts, t)
 
-    PART_FRAMES = ("left_wrist_yaw_link", "right_wrist_yaw_link", "left_rubber_hand", "right_rubber_hand",
+    # the hand's link: the Inspire hand base (hand model) or the rubber-hand stub (hand-less model); both
+    # sit 4.15 cm in front of the wrist yaw link
+    HAND_FRAMES = ({"left": "L_hand_base_link", "right": "R_hand_base_link"} if config.HANDS_MODEL
+                   else {"left": "left_rubber_hand", "right": "right_rubber_hand"})
+    PART_FRAMES = ("left_wrist_yaw_link", "right_wrist_yaw_link", HAND_FRAMES["left"], HAND_FRAMES["right"],
                    "left_ankle_roll_link", "right_ankle_roll_link", "torso_link", "head_link")
     JOINTS_IDLE = "_Turn on **Live robot view** to see every joint of G1 here._"
 
@@ -2220,7 +2274,7 @@ class EditorApp:
             r = state["rpy"]
             lines.append(f"**Pelvis (IMU)** roll {deg(r[0])}, pitch {deg(r[1])}, yaw {deg(r[2])} deg")
         prow = ["| part (m, pelvis frame) | x | y | z |", "|---|---:|---:|---:|"]
-        for label, name in (("left hand", "left_rubber_hand"), ("right hand", "right_rubber_hand"),
+        for label, name in (("left hand", self.HAND_FRAMES["left"]), ("right hand", self.HAND_FRAMES["right"]),
                             ("left foot", "left_ankle_roll_link"), ("right foot", "right_ankle_roll_link"),
                             ("torso", "torso_link"), ("head", "head_link")):
             p = parts[name].translation
@@ -2410,7 +2464,7 @@ class EditorApp:
                 self._end_point_edit()
                 self.q = {s: np.array(pose[s], dtype=float) for s in config.SIDES}
                 self._refresh(move_gizmo=True)
-                hit = self.studio.cc.check(self.q)
+                hit = self.studio.cc.check(self.q, hands=self.hands)
                 if hit:
                     self._say(f"robot pose taken, but it is within {config.COLLISION_MARGIN * 100:.0f} cm of the "
                               f"body ({hit}): a move to it will be refused")

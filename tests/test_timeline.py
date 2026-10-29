@@ -76,7 +76,10 @@ def test_block_profile_is_smooth_across_cuts(arms, cc):
 
 
 def test_hand_ramps_over_its_block(arms, cc):
-    tl = tlm.build(make(blk("right", "grip", 1.0, 1.0, HOME["right"], hand_end=0.0)), arms, cc)
+    # The hand closes at REACH, not at home: with the hand model a half-closed thumb at G1's home pose
+    # comes within 2 cm of the hip (closing at home is refused; see README "Inspire hands in the model").
+    tl = tlm.build(make(blk("right", "reach", 0.0, 1.0, REACH["right"]),
+                        blk("right", "grip", 1.0, 1.0, REACH["right"], hand_end=0.0)), arms, cc)
     _, h = tlm.pose_at(tl, 1.5)
     assert h["right"] == pytest.approx(0.5)
     assert h["left"] == pytest.approx(1.0)
@@ -139,9 +142,18 @@ OLD_FILES = sorted(p for p in glob.glob(os.path.join(config.HERE, "sequences", "
                    if not os.path.basename(p).startswith("."))
 
 
+# Saved files that collide with the hand model (reported, never changed): test_both_arm ends with the left
+# thumb inside the right palm. Their migration is checked with the hand-less model's capsules.
+HAND_MODEL_COLLIDES = {"test_both_arm.json"}
+
+
 @pytest.mark.parametrize("path", OLD_FILES, ids=[os.path.basename(p) for p in OLD_FILES])
 def test_old_files_migrate_exactly(path, arms, cc):
     seq = sq.load(path)
+    if config.HANDS_MODEL and os.path.basename(path) in HAND_MODEL_COLLIDES:
+        with pytest.raises(StepError, match="collision"):
+            tlm.build(tlm.from_steps(seq), arms, cc)
+        cc = collision.CollisionChecker(urdf=config.URDF_NO_HANDS)
     tl = tlm.build(tlm.from_steps(seq), arms, cc)
     assert tl.total_time() == pytest.approx(sum(st["duration"] for st in seq["steps"]), abs=1e-6)
     q, h = tlm.sample(tl)
@@ -157,7 +169,9 @@ def test_old_files_migrate_exactly(path, arms, cc):
 
 
 def test_old_line_and_one_arm_steps_migrate(arms, cc):
-    """An old-format file with a one-arm joint step, a line step and a hand change (no such file on disk)."""
+    """An old-format file with a one-arm joint step, a line step and a hand change (no such file on disk).
+    The left hand only half-closes to 0.8 (was 0.0): with the hand model a left hand closing further at
+    home brings its thumb within 2 cm of the hip."""
     open_ = {s: 1.0 for s in config.SIDES}
     n1, n2 = gc.n_samples(1.5), gc.n_samples(1.0)
     reach = sq.make_step("reach", "joint", 1.5,
@@ -167,7 +181,7 @@ def test_old_line_and_one_arm_steps_migrate(arms, cc):
     target = gc.se3_from(start.translation + np.array([0.0, 0.0, 0.05]), gc.wxyz_of(start))
     line = gc.line_traj(arms["right"], np.array(reach["traj"]["right"][-1]), target, n2)
     lift = sq.make_step("lift", "line", 1.0, {"right": line, "left": np.tile(HOME["left"], (n2, 1))},
-                        open_, {"right": 1.0, "left": 0.0}, arm="right",
+                        open_, {"right": 1.0, "left": 0.8}, arm="right",
                         target={"pos": target.translation.tolist(), "wxyz": gc.wxyz_of(target)})
     seq = sq.new_sequence(HOME, [reach, lift])
     sq.validate_sequence(seq)
@@ -177,7 +191,7 @@ def test_old_line_and_one_arm_steps_migrate(arms, cc):
     for s in config.SIDES:
         old = np.concatenate([sq.step_arrays(x)[s][(1 if k else 0):] for k, x in enumerate(seq["steps"])])
         assert np.max(np.abs(q[s] - old)) < 1e-3
-    assert h["left"][-1] == pytest.approx(0.0)
+    assert h["left"][-1] == pytest.approx(0.8)
 
 
 def test_off_grid_block_times_refused(arms, cc):
