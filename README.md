@@ -9,7 +9,8 @@ You edit in a browser; the robot replays exactly what the preview showed.
 | `player.py` | replays a saved sequence through `rt/arm_sdk` | yes (you run it) |
 | `hands_test.py` | opens/closes one Inspire hand to confirm port and direction | hands only |
 
-Sequences are JSON files in `sequences/` (dense joint trajectories, radians, pelvis frame).
+Sequences are JSON files in `sequences/` (dense joint trajectories, radians, pelvis frame). Whole-body designs
+(legs, waist, arms) are simulation only, in `wholebody/`, and can never be played.
 
 ## Setup (already done on G1)
 Everything runs in the g1_stack environment: `source ~/Workspace/prashant/g1_stack/env.sh`.
@@ -22,8 +23,8 @@ Run the tests: `python -m pytest` (no robot needed).
 ## Daily use
 1. **Edit:** `python editor.py`, open http://192.168.100.99:8080. The panel: **Status** and **STOP robot** on top;
    tabs **Build** (target → Plan pick, Table, move the hand, Add move, Advanced: joint sliders, manual pick, editor
-   pose as home), **Sequence** (timeline, lane sliders, preview, Undo/Redo, selected-block card; Home; File) and
-   **Robot** (speed, dry run, play, live view; Settings; Info). Details below.
+   pose as home), **Sequence** (timeline, lane sliders, preview, Undo/Redo, selected-block card; Home; File),
+   **Whole body** (legs + waist + arms, simulation only; see "Whole body") and **Robot** (speed, dry run, play, live view; Settings; Info). Details below.
    - *Pose:* pick the arm, drag the gizmo (the hand follows by IK), type an xyz and press *Move hand to
      xyz*, or use the joint sliders. A colliding hand turns red (its collision shape) and the status line says
      what touches, e.g. "right_inspire_hand (thumb) <-> torso_link".
@@ -140,6 +141,60 @@ The 3D model, the centre of mass and the collision check use Unitree's G1 with *
   the palm centre); hands close together (both arms) can now touch where the capsules passed. Saved files
   are re-checked when loaded, never changed: `test_both_arm` now collides (the left thumb ends inside the
   right palm), the others are clear.
+
+## Whole body (simulation only)
+The **Whole body** tab designs and simulates whole-body sequences (all 29 joints: legs, waist, arms) with a
+balance check on every frame. **There is no robot code in it**: nothing can be played on G1. Files go to
+`wholebody/<name>.json` (`"kind": "wholebody"`); `sequence.validate_sequence` refuses them, so `player.py`, the
+arm server's grasp export and the arm editor's file list never open one.
+
+1. Tick **Show whole body in 3D** (any edit in the tab ticks it): the model shows the tab's pose with the soles
+   on the floor grid; the arm editor's helpers (block points, its CoM, gizmo) are hidden until you untick it.
+2. Make a pose (folder **Pose**):
+   - **Preset**: Stand (`STANDING_LEGS`), Half squat (pelvis 9 cm down), Deep squat (17 cm), or **Body down**
+     (0 .. 20 cm), which solves both legs: soles flat on their spots, pelvis tilt and spot above the feet kept.
+   - **Left / Right leg** sliders (6 each). With **Keep feet flat** (default) one joint moves and the other five
+     of that leg are re-solved so the pelvis keeps its tilt with that sole in place (it may turn and shift), then
+     the other leg is re-solved onto its sole. Off: only that joint moves (a foot then lifts or tilts, and the
+     pose fails the feet check).
+   - **Waist** (yaw, roll, pitch); **Arms from**: Home (the arm sequence's start), the end of the arm
+     sequence, or the arm editor's pose, then **Set arms**; a **hand** value per side.
+3. **Add keyframe** (name + duration >= 0.5 s, the time to move into it; the first moves from standing with
+   the default arms, hands open). Select one in **Selected** to load its pose; **Update selected**, Up, Down,
+   Delete, Undo, Redo, Clear. Between keyframes: minimum-jerk in joint space at 50 Hz.
+4. **Preview** plays the list in 3D; **Show worst frame** shows the frame with the smallest CoM margin.
+5. **File**: Save / Load / Delete in `wholebody/`. Loading brings the file's table, like an arm sequence.
+
+**Checks on every compiled frame** (one failing frame refuses the edit, with the time and the reason):
+
+| Check | Rule |
+|---|---|
+| Feet | each sole tilted <= 2 deg and within 5 mm of its standing spot (`WB_MAX_SOLE_TILT_DEG`, `WB_FOOT_MOVE_TOL`) |
+| Centre of mass | floor shadow inside the support area of both feet by >= 2 cm (`WB_MIN_COM_MARGIN`; pelvis tilted as the feet put it) |
+| Joint limits | all 29 joints inside the URDF limits |
+| Speed | legs <= 1.0, waist <= 1.0, arms <= 3.0 rad/s (a refusal names the shortest duration that passes) |
+| Collisions | whole-body self-collision (2 cm), every part except the feet above the floor (1 cm), the table if shown (1 cm) |
+
+The readout shows the pose (pelvis height, CoM margin, the first problem) and the sequence (min CoM margin,
+worst frame, lowest pelvis, peak speeds); the support outline is green, red below the 2 cm margin.
+
+How it is simulated (`legs.py`, `wholebody.py`):
+- **Floor frame**: G1 standing at `STANDING_LEGS` with both soles on z = 0, pelvis above x = y = 0. At these
+  measured angles the URDF soles are ~2.5 deg pitched in the pelvis frame, so standing the pelvis leans ~2.5 deg
+  forward (as a standing G1's IMU shows) and stands **0.761 m** above the soles. The feet never move: for any
+  leg angles the pelvis is placed where both soles best match the stance, and how far they are off is the feet
+  check. Quasi-static: "it would stand still in each frame", not "it will not fall when played fast".
+- **The floor in this tab** is the soles' floor (URDF legs), drawn on the grid; the Build tab's floor is
+  `PELVIS_HEIGHT` (0.708 m, odometry) below the pelvis. The table is checked from the soles' floor: its height
+  above the floor and its distance from the standing pelvis, fixed while the pelvis moves.
+- **Squat depth**: with the pelvis tilt kept, the ankle pitch reaches its limit (-0.87 rad) at ~18 cm down
+  (pelvis ~0.58 m); the CoM margin there is still ~7 cm with the default arms. Deeper would need the pelvis to
+  lean forward.
+- **Leg collision shapes**: hips, thighs (hip yaw link), shins (knee link) and ankle pitch links are meshes;
+  a **foot has no shape** in the URDF, only its four 5 mm sole spheres, so foot vs foot or foot vs the other
+  shin is not seen. Pairs already touching while standing (e.g. thigh vs pelvis) are never checked.
+- **Speed**: ~5 ms per frame on G1's Jetson (CoM + collision + floor + feet); a 10 s sequence is ~3 s to
+  check, and unchanged moves are not checked again.
 
 ## Playing from the editor (Robot panel)
 The editor can start `player.py` for you; the player still does every check and ramp.

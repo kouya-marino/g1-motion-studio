@@ -6,6 +6,8 @@ robot: it only writes sequences/*.json, which player.py replays.
     python editor.py            # then open http://<robot>:8080
 
 `Studio` holds the sequence logic (no GUI, unit-tested); `EditorApp` is the viser front end.
+The Whole body tab (`WholeBodyPanel`, logic in wholebody.py / legs.py) designs and simulates whole-body
+keyframe sequences in wholebody/*.json: simulation only, never played (no robot code at all).
 A sequence is edited as a two-lane timeline (timeline.py: right and left arm blocks that may overlap);
 every edit rebuilds and re-checks the whole timeline, and it is compiled to the unchanged step format
 on save (the timeline itself is stored alongside, under `timeline`, and the scene, e.g. the table,
@@ -31,10 +33,12 @@ import collision
 import config
 import g1_core as gc
 import grasp_export as gx
+import legs as lg
 import motor_temps as mt
 import scene as scn
 import sequence as sq
 import timeline as tlm
+import wholebody as wbm
 from timeline import StepError
 from timeline_web import TimelineServer
 
@@ -868,6 +872,8 @@ class EditorApp:
                                   build_collision_scene_graph=False, load_collision_meshes=False)
         # live view: this frame carries the pelvis tilt (IMU) and keeps the feet on the floor
         self.robot_frame = self.server.scene.add_frame("/robot", show_axes=False)
+        # groups of the arm editor's 3D helpers, hidden while the Whole body tab shows its pose
+        self.arm_groups = [self.server.scene.add_frame(n, show_axes=False) for n in ("/seq", "/com", "/hands")]
         self.urdf = ViserUrdf(self.server, urdf, root_node_name="/robot")
         self.urdf_names = list(self.urdf.get_actuated_joint_names())
         self.motor_tint = mt.TempOverlay(self.server.scene, urdf)   # motor temperatures (display only)
@@ -920,6 +926,7 @@ class EditorApp:
         self._table_timer: Optional[threading.Timer] = None
         self._table_syncing = False
         self._robot_view = False                 # 3D model shows the real robot (run or live view)
+        self.wbp = WholeBodyPanel(self)          # Whole body tab (simulation only)
         self._build_gui()
         self._sync_table_ui()
         self._sync_target_ui()
@@ -1099,6 +1106,10 @@ class EditorApp:
                 self.gx_over = g.add_checkbox("Overwrite", False, hint="Replace an existing export of this name")
                 self.gx_btn = g.add_button("Export for grasp", hint="Checks the current sequence, then writes it "
                                                                    "for the arm server")
+
+        # ── Whole body: legs, waist and arms, simulation only ──
+        with tabs.add_tab("Whole body"):
+            self.wbp.build(g)
 
         # ── Robot: play it on G1 ──
         with tabs.add_tab("Robot"):
@@ -1508,6 +1519,7 @@ class EditorApp:
                 self._say("table off: not drawn, not checked")
             self._changed()
             self._refresh()
+            self.wbp.scene_changed()                 # the Whole body tab checks the same table
 
     def _say_scene_problem(self) -> None:
         problem = self.studio.scene_problem
@@ -1586,6 +1598,8 @@ class EditorApp:
             if self.runner.mode != "play":
                 self._update_com(self.q, hands=self.hands)   # live view: the simulated CoM is the editor pose
             return                               # the model shows the real robot right now
+        if self.wbp.view:
+            return                               # the model shows the Whole body tab's pose
         q_full = np.zeros(len(self.urdf_names))
         self._legs_into(q_full)
         for s in config.SIDES:
@@ -2138,6 +2152,7 @@ class EditorApp:
         self._follow_pelvis_height()
         self._sync_target_ui()
         self._draw_scene()
+        self.wbp.scene_changed()
         msg = f"loaded {name} ({len(blocks)} blocks, {self.studio.total_time():.1f} s)"
         if self.studio.scene.table is None:
             msg += "; no table in this file: table off"
@@ -2340,6 +2355,7 @@ class EditorApp:
             self.robot_frame.wxyz, self.robot_frame.position = (1.0, 0.0, 0.0, 0.0), (0.0, 0.0, 0.0)
             self.joints_md.content = self.JOINTS_IDLE
             self._refresh(move_gizmo=True)        # back to the edit pose
+            self.wbp.redraw()                     # or the Whole body tab's pose
 
     def _clear_robot_com_if_idle(self) -> None:
         """The robot's CoM is only shown while its pose streams in (live view or a run)."""
@@ -2535,6 +2551,556 @@ class EditorApp:
             if self.runner.stop():          # nobody can watch a run once the editor is gone
                 print("editor exiting: stopped the robot run (arms released smoothly)")
             self.timeline_server.stop()
+
+
+# ── Whole body tab (simulation only) ─────────────────────────────────────────────────────────────
+
+class WholeBodyPanel:
+    """The Whole body tab: make whole-body poses (legs, waist, arms, hands), list them as keyframes, preview
+    them in 3D with the soles on the floor grid, save/load wholebody/*.json. Simulation only: nothing here
+    talks to the robot, and the files cannot be played (wholebody.py).
+
+    The 3D model is shared with the arm editor: "Show whole body in 3D" (ticked by any edit here) makes it
+    show this tab's pose; the arm editor's helpers (block points, its CoM, gizmo) are hidden meanwhile. The
+    live robot view always wins. The table is the one of the Build tab, fixed on the floor."""
+
+    ARM_SOURCES = ("Home (arm sequence start)", "End of the arm sequence", "Editor arm pose")
+    OK_COLOR, BAD_COLOR, COM_COLOR = (40, 160, 70), (230, 40, 40), (150, 60, 200)
+    NO_SEL = "(none)"
+
+    def __init__(self, app: "EditorApp"):
+        self.app = app
+        self.wb = wbm.WholeBodyStudio(scene=app.studio.scene)
+        self.checker = self.wb.checker
+        self.stance = self.checker.stance
+        self.pose = wbm.Pose.standing()
+        self.sel: Optional[str] = None               # id of the selected keyframe
+        self.view = False
+        self._syncing = False
+        self._playing = False
+        self._stop = threading.Event()
+        self._nodes: Dict[str, object] = {}
+        self._labels: Dict[str, str] = {}            # dropdown label -> keyframe id
+        self._last: Optional[wbm.FrameCheck] = None
+
+    # ── layout ──
+    def build(self, g) -> None:
+        g.add_markdown("**Simulation only.** Whole-body poses (legs, waist, arms) checked on every frame; "
+                       "nothing here is ever played on G1.")
+        self.view_cb = g.add_checkbox("Show whole body in 3D", False,
+                                      hint="The model shows this tab's pose, soles on the floor grid; off = the "
+                                           "arm editor again. Any edit here ticks it")
+        self.md = g.add_markdown("")
+        with g.add_folder("Pose"):
+            self.preset = g.add_button_group("Preset", list(config.WB_PRESETS))
+            self.down = g.add_slider("Body down (cm)", 0.0, config.WB_DROP_MAX * 100, 0.5, 0.0,
+                                     hint="Pelvis lowered from standing; the legs are solved with the soles flat")
+            self.flat = g.add_checkbox("Keep feet flat", True,
+                                       hint="A leg slider re-solves that leg's other joints and the other leg: soles "
+                                            "flat, feet on their spots, pelvis tilt kept")
+            self.leg_sl: Dict[str, list] = {}
+            for s in config.SIDES:
+                lo, hi = self.stance.limits(s)
+                with g.add_folder(f"{s.capitalize()} leg", expand_by_default=False):
+                    self.leg_sl[s] = [g.add_slider(sfx.replace("_", " "), float(lo[i]), float(hi[i]), 0.01,
+                                                   float(self.pose.legs[s][i]))
+                                      for i, sfx in enumerate(config.LEG_JOINT_SUFFIXES)]
+            with g.add_folder("Waist", expand_by_default=False):
+                lo, hi = self.checker.lower[wbm.GROUPS["waist"]], self.checker.upper[wbm.GROUPS["waist"]]
+                self.waist_sl = [g.add_slider(w, float(lo[i]), float(hi[i]), 0.01, 0.0)
+                                 for i, w in enumerate(wbm.WAIST_SUFFIXES)]
+            self.arm_src = g.add_dropdown("Arms from", list(self.ARM_SOURCES))
+            self.arm_btn = g.add_button("Set arms", hint="Both arms (and their hand values) from the choice above")
+            self.hand_sl = {s: g.add_slider(f"{s} hand (1 open, 0 closed)", 0.0, 1.0, 0.05, 1.0) for s in config.SIDES}
+        with g.add_folder("Keyframes"):
+            self.list_md = g.add_markdown("")
+            self.kf_pick = g.add_dropdown("Selected", [self.NO_SEL],
+                                          hint="Selecting a keyframe puts its pose into the controls above")
+            self.kf_name = g.add_text("Name", "", hint="Empty: pose1, pose2, ...")
+            self.kf_dur = g.add_number("Duration (s)", 2.0, min=config.WB_MIN_DURATION, max=config.WB_MAX_DURATION,
+                                       step=0.1, hint="Time to move into this pose from the previous keyframe "
+                                                      "(the first: from standing)")
+            self.add_btn = g.add_button("Add keyframe", hint="This pose at the end of the list (refused if a frame fails)")
+            self.upd_btn = g.add_button("Update selected", hint="The selected keyframe takes this pose, name and duration")
+            self.order = g.add_button_group("Selected", ["Up", "Down", "Delete"])
+            self.edit_grp = g.add_button_group("Edit", ["Undo", "Redo", "Clear"])
+            self.play_btn = g.add_button("Preview", color="green", hint="Plays the list in 3D from standing")
+            self.stop_btn = g.add_button("Stop preview")
+            self.worst_btn = g.add_button("Show worst frame", hint="The frame with the smallest CoM margin (display only)")
+        with g.add_folder("File", expand_by_default=False):
+            self.f_name = g.add_text("Save as", "new_wholebody")
+            self.save_btn = g.add_button("Save", hint="wholebody/<name>.json; asks before overwriting")
+            self.f_pick = g.add_dropdown("Saved", self._file_options())
+            self.load_btn = g.add_button("Load selected")
+            self.del_btn = g.add_button("Delete selected", hint="Asks first")
+            self.files_btn = g.add_button("Refresh list")
+
+        self.view_cb.on_update(lambda _: self._on_view())
+        self.preset.on_click(lambda ev: self._do(lambda: self._on_preset(ev.target.value)))
+        self.down.on_update(lambda _: self._synced() or self._do(self._on_down))
+        for s in config.SIDES:
+            for i, sl in enumerate(self.leg_sl[s]):
+                sl.on_update(lambda _, s=s, i=i: self._synced() or self._do(lambda: self._on_leg(s, i)))
+            self.hand_sl[s].on_update(lambda _, s=s: self._synced() or self._do(lambda: self._on_hand(s)))
+        for i, sl in enumerate(self.waist_sl):
+            sl.on_update(lambda _, i=i: self._synced() or self._do(lambda: self._on_waist(i)))
+        self.arm_btn.on_click(lambda _: self._do(self._on_arms))
+        self.kf_pick.on_update(lambda _: self._synced() or self._do(self._on_pick))
+        self.add_btn.on_click(lambda _: self._do(self._on_add))
+        self.upd_btn.on_click(lambda _: self._do(self._on_update))
+        self.order.on_click(lambda ev: self._do(lambda: self._on_order(ev.target.value)))
+        self.edit_grp.on_click(lambda ev: self._do(lambda: self._on_edit(ev.target.value)))
+        self.play_btn.on_click(lambda _: self._on_play())
+        self.stop_btn.on_click(lambda _: self._stop.set())
+        self.worst_btn.on_click(lambda _: self._do(self._on_worst))
+        self.save_btn.on_click(lambda ev: self._on_save(ev.client))
+        self.load_btn.on_click(lambda _: self._do(self._on_load))
+        self.del_btn.on_click(lambda ev: self._on_delete(ev.client))
+        self.files_btn.on_click(lambda _: self._refresh_files())
+        self._changed()
+        self._show_pose()
+
+    # ── helpers ──
+    def _synced(self) -> bool:
+        """True while the panel sets its own controls (their callbacks then do nothing)."""
+        return self._syncing
+
+    def _say(self, msg: str) -> None:
+        self.app._say(msg)
+
+    def _do(self, fn) -> None:
+        """Run an edit under the editor lock; a refusal (WholeBodyError) goes to the status line."""
+        if self._playing:
+            self._say("whole-body preview is playing (Stop preview)")
+            return
+        with self.app.lock:
+            try:
+                fn()
+            except StepError as e:
+                self._say(str(e))
+                self._sync_controls()
+            self._changed()
+
+    def _set_view(self, on: bool, draw: bool = True) -> None:
+        if on == self.view:
+            return
+        self.view = on
+        app = self.app
+        self._syncing = True
+        try:
+            self.view_cb.value = on
+        finally:
+            self._syncing = False
+        for h in app.arm_groups + [app.gizmo, app.tcp_marker]:
+            h.visible = not on
+        if on:
+            if draw:
+                self.redraw()
+        else:
+            for n in self._nodes.values():
+                n.remove()
+            self._nodes.clear()
+            app.robot_frame.wxyz, app.robot_frame.position = (1.0, 0.0, 0.0, 0.0), (0.0, 0.0, 0.0)
+            app._draw_scene()
+            app._refresh(move_gizmo=True)
+
+    def _on_view(self) -> None:
+        if self._syncing:
+            return
+        with self.app.lock:
+            self._set_view(bool(self.view_cb.value))
+
+    def redraw(self) -> None:
+        """Show the current pose again (e.g. after the live robot view ends)."""
+        if self.view and not self._playing:
+            self._show_pose()
+
+    def scene_changed(self) -> None:
+        """The Build tab's table changed (or a file brought another): re-check the keyframes."""
+        problem = self.wb.set_scene(self.app.studio.scene)
+        if problem and self.wb.keyframes:
+            self._say(f"{self.app.status_text}; whole body: {problem}")
+        self._changed()
+        self.redraw()
+
+    # ── pose controls ──
+    def _sync_controls(self) -> None:
+        """Every control of the Pose folder from self.pose."""
+        self._syncing = True
+        try:
+            for s in config.SIDES:
+                for i, sl in enumerate(self.leg_sl[s]):
+                    sl.value = float(self.pose.legs[s][i])
+                self.hand_sl[s].value = round(float(self.pose.hands[s]), 2)
+            for i, sl in enumerate(self.waist_sl):
+                sl.value = float(self.pose.waist[i])
+            d = self.stance.drop(self.pose.legs) * 100
+            self.down.value = float(min(max(round(d * 2) / 2, 0.0), config.WB_DROP_MAX * 100))
+        finally:
+            self._syncing = False
+
+    def _set_pose(self, pose: wbm.Pose) -> None:
+        self.pose = pose.copy()
+        self._sync_controls()
+        self._set_view(True, draw=False)
+        self._show_pose()
+
+    def _on_preset(self, name: str) -> None:
+        legs, ok = lg.preset_legs(self.stance, name)
+        if not ok:
+            raise wbm.WholeBodyError(f"{name}: the legs cannot reach it")
+        p = self.pose.copy()
+        p.legs = legs
+        self._set_pose(p)
+        self._say(f"preset {name}: pelvis {config.WB_PRESETS[name] * 100:.0f} cm down")
+
+    def _on_down(self) -> None:
+        d = float(self.down.value) / 100
+        legs, ok = self.stance.at_drop(self.pose.legs, d)
+        if not ok:
+            raise wbm.WholeBodyError(f"body down {d * 100:.1f} cm: out of reach with the soles flat and the "
+                                     "pelvis tilt kept (the ankle pitch is at its limit)")
+        p = self.pose.copy()
+        p.legs = legs
+        self._set_pose(p)
+        self._say(f"body {d * 100:.1f} cm down")
+
+    def _on_leg(self, s: str, i: int) -> None:
+        v = float(self.leg_sl[s][i].value)
+        name = f"{s} {config.LEG_JOINT_SUFFIXES[i].replace('_', ' ')}"
+        if self.flat.value:
+            legs, ok = self.stance.keep_flat(self.pose.legs, s, i, v)
+            if not ok:
+                raise wbm.WholeBodyError(f"{name} {v:+.2f} rad: the feet cannot stay flat on their spots "
+                                         "(a joint limit or out of reach)")
+        else:
+            legs = lg.copy_legs(self.pose.legs)
+            legs[s][i] = v
+        p = self.pose.copy()
+        p.legs = legs
+        self._set_pose(p)
+        self._say(f"{name} {v:+.2f} rad" + ("" if self.flat.value else " (feet not kept flat)"))
+
+    def _on_waist(self, i: int) -> None:
+        p = self.pose.copy()
+        p.waist[i] = float(self.waist_sl[i].value)
+        self._set_pose(p)
+
+    def _on_hand(self, s: str) -> None:
+        p = self.pose.copy()
+        p.hands[s] = float(self.hand_sl[s].value)
+        self._set_pose(p)
+
+    def _on_arms(self) -> None:
+        app, p = self.app, self.pose.copy()
+        src = self.arm_src.value
+        if src == self.ARM_SOURCES[0]:
+            p.arms = {s: np.array(app.studio.home[s], dtype=float) for s in config.SIDES}
+            p.hands = {s: 1.0 for s in config.SIDES}
+        elif src == self.ARM_SOURCES[1]:
+            for s in config.SIDES:
+                q, h = app.studio.lane_end_pose(s)
+                p.arms[s], p.hands[s] = np.array(q, dtype=float), float(h)
+        else:
+            p.arms = {s: np.array(app.q[s], dtype=float) for s in config.SIDES}
+            p.hands = {s: float(app.hands[s]) for s in config.SIDES}
+        self._set_pose(p)
+        self._say(f"arms: {src.lower()}")
+
+    # ── keyframes ──
+    def _sel_kf(self) -> Optional[wbm.Keyframe]:
+        try:
+            return self.wb.find(self.sel) if self.sel else None
+        except StepError:
+            return None
+
+    def _need_sel(self) -> wbm.Keyframe:
+        kf = self._sel_kf()
+        if kf is None:
+            raise wbm.WholeBodyError("select a keyframe first")
+        return kf
+
+    def _on_pick(self) -> None:
+        self.sel = self._labels.get(self.kf_pick.value)
+        kf = self._sel_kf()
+        if kf is not None:
+            self._syncing = True
+            try:
+                self.kf_name.value, self.kf_dur.value = kf.name, float(kf.duration)
+            finally:
+                self._syncing = False
+            self._set_pose(kf.pose)
+            self._say(f"keyframe '{kf.name}': its pose is in the controls (Update selected writes changes back)")
+
+    def _on_add(self) -> None:
+        kf = self.wb.add(self.kf_name.value, float(self.kf_dur.value), self.pose)
+        self.sel = kf.id
+        self.kf_name.value = ""                          # the next one: its own name or pose<n>
+        self._say(f"added '{kf.name}' ({kf.duration:.1f} s); the sequence is {self.wb.total_time():.1f} s")
+
+    def _on_update(self) -> None:
+        kf = self._need_sel()
+        self.wb.update(kf.id, name=self.kf_name.value, duration=float(self.kf_dur.value), pose=self.pose)
+        self._say(f"updated '{self.wb.find(kf.id).name}'")
+
+    def _on_order(self, what: str) -> None:
+        kf = self._need_sel()
+        if what == "Delete":
+            self.wb.delete(kf.id)
+            self.sel = None
+            self._say(f"deleted '{kf.name}' (Undo brings it back)")
+        else:
+            self.wb.move(kf.id, -1 if what == "Up" else 1)
+            self._say(f"moved '{kf.name}' {what.lower()}")
+
+    def _on_edit(self, what: str) -> None:
+        if what == "Clear":
+            self.wb.clear()
+            self.sel = None
+            self._say("whole-body keyframes cleared (Undo brings them back)")
+            return
+        done = self.wb.undo() if what == "Undo" else self.wb.redo()
+        msg = f"{what.lower()}: {len(self.wb.keyframes)} keyframes" if done else f"nothing to {what.lower()}"
+        self._say(msg + (f"; {self.wb.problem}" if done and self.wb.problem else ""))
+
+    def _on_worst(self) -> None:
+        c = self.wb.compiled
+        if not self.wb.keyframes:
+            raise wbm.WholeBodyError("no keyframes yet")
+        i = c.worst()
+        self._set_view(True)
+        p = c.pose(i)
+        chk = self.checker.frame(p, self.wb.scene, keep=True)
+        self._draw(p, chk)
+        self._say(f"worst frame {i} at {i / wbm.RATE:.2f} s ({self._kf_at(i)}): CoM inside by "
+                  f"{chk.margin * 100:.1f} cm (display only; the controls keep your pose)")
+
+    def _kf_at(self, i: int) -> str:
+        for kf, (a, b) in zip(self.wb.keyframes, self.wb.compiled.bounds):
+            if a < i <= b:
+                return f"moving into '{kf.name}'"
+        return "start"
+
+    # ── readout and list ──
+    def _changed(self) -> None:
+        if self._sel_kf() is None:
+            self.sel = None
+        rows, self._labels = [], {}
+        for n, (kf, (a, b)) in enumerate(zip(self.wb.keyframes, self.wb.compiled.bounds), start=1):
+            label = f"{n}. {kf.name} ({kf.duration:.1f} s)"
+            self._labels[label] = kf.id
+            mark = "▶ " if kf.id == self.sel else ""
+            rows.append(f"| {n} | {mark}{kf.name} | {kf.duration:.1f} | {b / wbm.RATE:.1f} |")
+        self.list_md.content = ("| # | keyframe | s | at s |\n|---|---|---|---|\n" + "\n".join(rows)
+                                if rows else "_no keyframes: make a pose, then Add keyframe_")
+        opts = [self.NO_SEL] + list(self._labels)
+        sel_label = next((k for k, v in self._labels.items() if v == self.sel), self.NO_SEL)
+        self._syncing = True
+        try:
+            self.kf_pick.options = opts
+            self.kf_pick.value = sel_label
+        finally:
+            self._syncing = False
+        self._readout()
+
+    def _readout(self) -> None:
+        lines = []
+        c = self._last
+        if c is not None:
+            h = c.height
+            lines.append(f"**Pose:** pelvis {h * 100:.1f} cm above the floor ({(self.stance.stand_height - h) * 100:.1f} cm "
+                         f"down) · CoM {'inside' if c.margin > 0 else 'OUTSIDE'} the feet by {abs(c.margin) * 100:.1f} cm · "
+                         + ("**clear**" if c.problem is None else f"**{c.problem}**"))
+        kfs = self.wb.keyframes
+        if kfs:
+            s = self.wb.compiled.summary() if not self.wb.problem else None
+            if s is not None:
+                w = s["worst_frame"]
+                lines.append(f"**Sequence:** {len(kfs)} keyframes, {self.wb.total_time():.1f} s · min CoM margin "
+                             f"{s['min_com_margin_m'] * 100:.1f} cm at {s['worst_time_s']:.2f} s (frame {w}, "
+                             f"{self._kf_at(w)}) · lowest pelvis {s['min_pelvis_height_m'] * 100:.1f} cm · peak speed "
+                             f"legs {s['max_leg_speed']:.2f}, waist {s['max_waist_speed']:.2f}, arms "
+                             f"{s['max_arm_speed']:.2f} rad/s")
+            else:
+                lines.append(f"**Sequence:** {len(kfs)} keyframes · **fails: {self.wb.problem}** (saving refused)")
+        self.md.content = "  \n".join(lines)
+
+    def _show_pose(self) -> None:
+        self._last = self.checker.frame(self.pose, self.wb.scene, keep=True)
+        self._draw(self.pose, self._last)
+        self._readout()
+
+    # ── 3D ──
+    def _draw(self, pose: wbm.Pose, chk: wbm.FrameCheck) -> None:
+        """The model at `pose`, pelvis where the feet put it, soles on the floor grid; the CoM, its floor
+        shadow and the support area (green; red when the margin is below WB_MIN_COM_MARGIN)."""
+        app = self.app
+        if not self.view or app._robot_view:
+            return
+        names = app.urdf_names
+        q_full = np.zeros(len(names))
+        app._legs_into(q_full, pose.legs)
+        for n, v in zip(wbm.WAIST_NAMES, pose.waist):
+            if n in names:
+                q_full[names.index(n)] = v
+        for s in config.SIDES:
+            for n, v in zip(gc.arm_joint_names(s), pose.arms[s]):
+                if n in names:
+                    q_full[names.index(n)] = v
+        app._fingers_into(q_full, pose.hands)
+        app.urdf.update_cfg(q_full)
+        P, r = chk.fit.pelvis, chk.result
+        floor = -config.PELVIS_HEIGHT                       # the grid
+        t = P.translation + np.array([0.0, 0.0, floor])
+        app.robot_frame.wxyz, app.robot_frame.position = gc.wxyz_of(P), t
+        com = P.rotation @ r["com"] + t
+        lift = floor + 0.003
+        shadow = np.array([com[0], com[1], lift])
+        poly = r["poly"] @ P.rotation.T + t
+        poly[:, 2] = lift
+        ok = chk.margin >= config.WB_MIN_COM_MARGIN
+        sc, nodes = app.server.scene, self._nodes
+        if "ball" not in nodes:
+            nodes["ball"] = sc.add_icosphere("/wb/com/ball", radius=0.025, color=self.COM_COLOR, position=com)
+            nodes["shadow"] = sc.add_icosphere("/wb/com/shadow", radius=0.02, color=self.COM_COLOR,
+                                               position=shadow, scale=(1.0, 1.0, 0.15))
+        nodes["ball"].position, nodes["shadow"].position = com, shadow
+        nodes["drop"] = sc.add_line_segments("/wb/com/drop", np.array([[com, shadow]]), self.COM_COLOR, thickness=0.002)
+        nodes["support"] = sc.add_line_segments("/wb/com/support", np.stack([poly, np.roll(poly, -1, axis=0)], axis=1),
+                                                self.OK_COLOR if ok else self.BAD_COLOR, thickness=0.005)
+        nodes["label"] = sc.add_label("/wb/com/label", f"whole-body CoM · {app._margin_words(chk.margin)}",
+                                      position=com + np.array([0.0, 0.04, 0.0]), font_screen_scale=0.8)
+        app._draw_scene(chk.problem)
+
+    # ── preview ──
+    def _on_play(self) -> None:
+        if self._playing:
+            return
+        if not self.wb.keyframes:
+            self._say("no keyframes to preview")
+            return
+        self._stop.clear()
+        threading.Thread(target=self._play, daemon=True).start()
+
+    def _play(self) -> None:
+        """The compiled frames in real time (50 Hz) from standing, then back to the edited pose."""
+        self._playing = True
+        with self.app.lock:
+            self._set_view(True)
+            c = self.wb.compiled
+        try:
+            self._say(f"whole-body preview ({c.total_time:.1f} s, simulation only)")
+            t0 = time.perf_counter()
+            for i in range(c.n):
+                if self._stop.is_set():
+                    break
+                delay = t0 + i / wbm.RATE - time.perf_counter()
+                if delay > 0:
+                    time.sleep(delay)
+                elif delay < -0.1 and i < c.n - 1:
+                    continue                                 # behind: skip frames, keep the timing
+                p = c.pose(i)
+                fit = self.stance.fit(p.legs)
+                r = self.checker.balance.evaluate_tilted(p.arms, p.legs, p.waist, rpy=fit.rpy[:2], hands=p.hands)
+                self._draw(p, wbm.FrameCheck(float(r["margin"]), fit.height, None, fit, r))
+            self._say("whole-body preview stopped" if self._stop.is_set() else "whole-body preview done")
+        finally:
+            self._playing = False
+            with self.app.lock:
+                self._show_pose()
+
+    # ── file ──
+    def _file_options(self) -> List[str]:
+        return self.wb.saved_names() or ["(no saved whole-body files)"]
+
+    def _refresh_files(self, select: Optional[str] = None) -> None:
+        opts = self._file_options()
+        self.f_pick.options = opts
+        self.f_pick.value = select if select in opts else opts[0]
+
+    def _on_save(self, client) -> None:
+        name = self.f_name.value.strip()
+
+        def do_save():
+            def save():
+                self._say(f"saved {self.wb.save(name)} (simulation only: it cannot be played)")
+            self._do(save)
+            self._refresh_files(select=name)
+        try:
+            exists = self.wb.exists(name)
+        except StepError as e:
+            self._say(str(e))
+            return
+        if not exists:
+            do_save()
+            return
+        with client.gui.add_modal(f"Overwrite '{name}'?") as modal:
+            client.gui.add_markdown(f"**wholebody/{name}.json** already exists. Overwrite it ({len(self.wb.keyframes)} "
+                                    f"keyframes, {self.wb.total_time():.1f} s)?")
+            yes = client.gui.add_button("Overwrite", color="red")
+            no = client.gui.add_button("Cancel")
+
+            @yes.on_click
+            def _(_ev):
+                modal.close()
+                do_save()
+
+            @no.on_click
+            def _(_ev):
+                modal.close()
+                self._say("not saved")
+
+    def _on_load(self) -> None:
+        name = self.f_pick.value
+        if not name or name.startswith("("):
+            raise wbm.WholeBodyError("no saved whole-body file to load")
+        warning = self.wb.load(name)
+        app = self.app
+        # the file's table becomes the editor's (as loading an arm sequence does); the target stays
+        scene = self.wb.scene
+        if scene.target is None and app.studio.scene.target is not None:
+            scene = scene.with_object(app.studio.scene.target)
+        app.studio.set_scene(scene)
+        app._sync_table_ui()
+        app._follow_pelvis_height()
+        app._draw_scene()
+        app._changed()
+        self.wb.set_scene(app.studio.scene)
+        self.f_name.value = name
+        self.sel = self.wb.keyframes[-1].id if self.wb.keyframes else None
+        self._set_pose(self.wb.keyframes[-1].pose)
+        msg = f"loaded {name} ({len(self.wb.keyframes)} keyframes, {self.wb.total_time():.1f} s)"
+        if self.wb.scene.table is None:
+            msg += "; no table in this file: table off"
+        self._say(f"{msg}. Warning: {warning}" if warning else msg)
+
+    def _on_delete(self, client) -> None:
+        name = self.f_pick.value
+        if not name or name.startswith("("):
+            self._say("no saved whole-body file to delete")
+            return
+        with client.gui.add_modal(f"Delete '{name}'?") as modal:
+            client.gui.add_markdown(f"Delete **wholebody/{name}.json**?")
+            yes = client.gui.add_button("Delete", color="red")
+            no = client.gui.add_button("Cancel")
+
+            @yes.on_click
+            def _(_ev):
+                modal.close()
+                with self.app.lock:
+                    try:
+                        self.wb.delete_saved(name)
+                        self._say(f"deleted {name}")
+                    except StepError as e:
+                        self._say(str(e))
+                    except OSError as e:
+                        self._say(f"could not delete {name}: {e.strerror or e}")
+                    self._refresh_files()
+
+            @no.on_click
+            def _(_ev):
+                modal.close()
+                self._say("not deleted")
 
 
 if __name__ == "__main__":

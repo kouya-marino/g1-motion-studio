@@ -3,7 +3,8 @@
 One JSON file per sequence in sequences/. Radians, seconds, metres (pelvis frame). Each step's first
 sample equals the previous step's last (1e-4 rad); both arms have the same sample count per step.
 Optional top-level keys: `timeline` (the editor's editable source) and `scene` (objects around G1,
-e.g. the table; scene.py). Files without them still load.
+e.g. the table; scene.py). Files without them still load. A file with a `kind` (the Whole body tab's
+wholebody/*.json has kind "wholebody") is refused: those are never played.
 """
 import datetime
 import json
@@ -106,6 +107,10 @@ def validate_sequence(src) -> dict:
         seq = src
     if not isinstance(seq, dict):
         raise SequenceError("a sequence must be a JSON object")
+    if "kind" in seq:                     # arm sequences have no kind; whole-body files are never played
+        raise SequenceError(f"not an arm sequence (kind {seq.get('kind')!r}): a whole-body file is simulation "
+                            "only and cannot be played" if seq.get("kind") == "wholebody"
+                            else f"not an arm sequence (kind {seq.get('kind')!r})")
     if seq.get("version") != VERSION:
         raise SequenceError(f"unsupported version {seq.get('version')!r} (expected {VERSION})")
     rate = seq.get("rate")

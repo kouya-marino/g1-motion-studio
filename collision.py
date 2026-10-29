@@ -16,6 +16,15 @@ its two shapes come within the margin; the answer is the same (tests/test_inspir
 Scene obstacles (scene.py, e.g. the table top) are set with set_scene() / using_scene(): every arm link
 and both hands must stay SCENE_MARGIN away from them. They are checked after the body, by every check()
 and check_traj(), so every path that checks self-collision checks the scene too.
+
+Whole body (whole_body=True, the Whole body tab): every link below the pelvis moves (legs, waist, torso,
+head, arms, hands); check() then takes the legs and the waist too, and set_obstacles() places obstacles
+by any pose (the table is fixed on the floor while the pelvis moves). Pairs are chosen as for the arms:
+not 2 joints apart or less, and not already in contact at G1's standing pose. What the URDF allows for
+the legs: hip, thigh (hip yaw link), shin (knee link) and ankle pitch link are meshes; a FOOT has no
+shape, only its four 5 mm sole corner spheres, so foot vs foot or foot vs the other shin is not seen.
+Pairs in contact while standing (e.g. the thighs against the pelvis) are never checked. floor_hit()
+keeps every part except the feet and ankle pitch links above the floor.
 """
 import contextlib
 import math
@@ -42,14 +51,21 @@ HAND_PART_WORDS = (("hand_base", "palm"), ("thumb", "thumb"), ("index", "index f
 Hands = Optional[Dict[str, float]]
 
 
+WAIST_JOINTS = ("waist_yaw_joint", "waist_roll_joint", "waist_pitch_joint")
+FEET = ("ankle_pitch", "ankle_roll")      # links that may touch the floor (floor_hit)
+
+
 def _q_full(model: pin.Model, q_arms: Dict[str, Sequence[float]],
-            fingers: Optional["fingers_mod.Fingers"] = None, hands: Hands = None) -> np.ndarray:
-    """Full configuration: the given arms, G1's standing legs, waist at zero, fingers (if the model
-    has them) at the hand values {side: 0..1} (default open)."""
+            fingers: Optional["fingers_mod.Fingers"] = None, hands: Hands = None,
+            legs: Optional[Dict[str, Sequence[float]]] = None, waist: Optional[Sequence[float]] = None) -> np.ndarray:
+    """Full configuration: the given arms, the legs (default G1's standing legs), the waist (default
+    zero), fingers (if the model has them) at the hand values {side: 0..1} (default open)."""
     q = pin.neutral(model)
-    for side, vals in config.STANDING_LEGS.items():
+    for side, vals in (legs or config.STANDING_LEGS).items():
         for suffix, v in zip(config.LEG_JOINT_SUFFIXES, vals):
             q[model.joints[model.getJointId(f"{side}_{suffix}_joint")].idx_q] = v
+    for name, v in zip(WAIST_JOINTS, waist if waist is not None else ()):
+        q[model.joints[model.getJointId(name)].idx_q] = v
     for side, vals in q_arms.items():
         for name, v in zip(g1_core.arm_joint_names(side), vals):
             q[model.joints[model.getJointId(name)].idx_q] = v
@@ -80,12 +96,13 @@ def _convex_hull(geometry):
 
 class CollisionChecker:
     def __init__(self, urdf: str = config.URDF_PATH, margin: float = config.COLLISION_MARGIN,
-                 env_boxes: Optional[List[dict]] = None):
+                 env_boxes: Optional[List[dict]] = None, whole_body: bool = False):
         self.model = g1_core.load_full_model(urdf)          # hands at config.HAND_MASS_KG (balance.py uses it)
         self.geom = pin.buildGeomFromUrdf(self.model, urdf, pin.COLLISION, config.MESH_DIR)
         if self.geom.ngeoms == 0:
             raise RuntimeError(f"no collision geometry loaded from {urdf}")
         self.margin = margin
+        self.whole_body = whole_body
         self.fingers = fingers_mod.Fingers(urdf)
 
         arm_joints = {self.model.getJointId(n) for s in config.SIDES for n in g1_core.arm_joint_names(s)}
@@ -97,7 +114,8 @@ class CollisionChecker:
         self._hand_side = {g: s for s, ids in self.hand_parts.items() for g in ids}
         self.env_ids = [self._add_box(i, b) for i, b in enumerate(env_boxes if env_boxes is not None
                                                                    else config.ENV_BOXES)]
-        moving = {i for i, o in enumerate(self.geom.geometryObjects) if o.parentJoint in arm_joints}
+        moving = {i for i, o in enumerate(self.geom.geometryObjects)
+                  if ((o.parentJoint != 0 and i not in self.env_ids) if whole_body else o.parentJoint in arm_joints)}
         moving |= set(self._hand_side)
         self.moving = moving
 
@@ -138,15 +156,20 @@ class CollisionChecker:
         self.scene_margin = config.SCENE_MARGIN
         self.scene = scn.Scene()
         self._obstacles: List[Tuple[scn.Box, object, pin.SE3]] = []
+        self._feet = [g for g in self._moving_list
+                      if any(f"_{f}_link" in self._name(g) for f in FEET)] if whole_body else []
 
     # ── scene obstacles ──
     def set_scene(self, scene: "scn.Scene") -> None:
         """Obstacles to avoid from now on (an empty Scene() = body only)."""
-        obs = []
-        for b in scene.obstacles():
-            obs.append((b, coal.Box(*[float(v) for v in b.size]),
-                        pin.SE3(np.eye(3), np.array(b.center, dtype=float))))
-        self.scene, self._obstacles = scene, obs
+        self.set_obstacles([(b, pin.SE3(np.eye(3), np.array(b.center, dtype=float))) for b in scene.obstacles()])
+        self.scene = scene
+
+    def set_obstacles(self, boxes: Sequence[Tuple["scn.Box", pin.SE3]]) -> None:
+        """Obstacles as (box, its centre pose in the pelvis frame): a box may be turned (the whole-body
+        table stands on the floor while the pelvis tilts). Box.center is not used. The scene is emptied."""
+        self._obstacles = [(b, coal.Box(*[float(v) for v in b.size]), pin.SE3(M)) for b, M in boxes]
+        self.scene = scn.Scene()
 
     @contextlib.contextmanager
     def using_scene(self, scene: "scn.Scene"):
@@ -326,8 +349,9 @@ class CollisionChecker:
         ids = np.array(self._moving_list)
         c, r = self._world_c[ids], self._sph_r[ids] + self.scene_margin
         for box, shape, pose in self._obstacles:
-            half = np.asarray(box.size, dtype=float) / 2          # boxes are axis-aligned
-            near = np.linalg.norm(np.maximum(np.abs(c - pose.translation) - half, 0.0), axis=1) <= r
+            half = np.asarray(box.size, dtype=float) / 2
+            local = (c - pose.translation) @ pose.rotation          # sphere centres in the box frame
+            near = np.linalg.norm(np.maximum(np.abs(local) - half, 0.0), axis=1) <= r
             for gid in ids[near]:                             # bounding sphere within the margin of the box
                 gid = int(gid)
                 g = self.geom.geometryObjects[gid].geometry
@@ -348,13 +372,17 @@ class CollisionChecker:
         cm = math.floor(d * 1000) / 10                  # rounded down: never shows the limit itself
         return f"{self._part(gid)} {cm:.1f} cm from {box.label} {lim}"
 
-    def check(self, q_arms: Dict[str, Sequence[float]], body: bool = True, hands: Hands = None) -> Optional[str]:
+    def check(self, q_arms: Dict[str, Sequence[float]], body: bool = True, hands: Hands = None,
+              legs=None, waist=None) -> Optional[str]:
         """None if the pose is clear, else "linkA <-> linkB" (first pair within the margin) or, for a
         scene obstacle, e.g. "right hand (thumb) 0.8 cm from the table top (min 1 cm)". body=False: scene
-        only. hands: {side: 0..1} finger pose of the hand model (missing/None = open)."""
-        q = _q_full(self.model, q_arms, self.fingers, hands)
+        only. hands: {side: 0..1} finger pose of the hand model (missing/None = open). legs, waist: the
+        whole-body pose (default standing legs, waist zero; only a whole_body checker moves them)."""
+        if (legs is not None or waist is not None) and not self.whole_body:
+            raise ValueError("legs and waist move only in a whole_body CollisionChecker")
+        q = _q_full(self.model, q_arms, self.fingers, hands, legs, waist)
         pin.updateGeometryPlacements(self.model, self.data, self.geom, self.gdata, q)
-        if len(self._gated) or self._obstacles:
+        if len(self._gated) or self._obstacles or self.whole_body:
             self._update_centres()
         if body:
             if pin.computeCollisions(self.geom, self.gdata, True):
@@ -368,6 +396,44 @@ class CollisionChecker:
                 cp = self.geom.collisionPairs[k]
                 return f"{self._name(cp.first)} <-> {self._name(cp.second)}"
         return self._scene_hit()
+
+    def floor_hit(self, pelvis: pin.SE3, margin: float = config.WB_FLOOR_MARGIN) -> Optional[str]:
+        """Whole body, after check(): the part closest to the floor (z = 0 of the floor frame) if within
+        `margin`, except the feet and ankle pitch links. pelvis: the pelvis pose in the floor frame."""
+        R, t = pelvis.rotation, pelvis.translation
+        worst = None
+        for g in self._moving_list:
+            if g in self._feet:
+                continue
+            if (R @ self._world_c[g] + t)[2] - self._sph_r[g] > margin:
+                continue                                  # its bounding sphere is well above the floor
+            M = pelvis * self.gdata.oMg[g]
+            low = float(np.min(self._points(g) @ M.rotation[2] + M.translation[2]))
+            if low < margin and (worst is None or low < worst[0]):
+                worst = (low, g)
+        if worst is None:
+            return None
+        low, g = worst
+        lim = f"(min {margin * 100:.0f} cm)"
+        if low <= 0:
+            return f"{self._part(g)} below the floor {lim}"
+        return f"{self._part(g)} {math.floor(low * 1000) / 10:.1f} cm above the floor {lim}"
+
+    def _points(self, g: int) -> np.ndarray:
+        """Points of a shape in its own frame (hull points of a mesh or hull; other shapes: the corners of a
+        cube around their bounding sphere), cached."""
+        cache = self.__dict__.setdefault("_shape_points", {})
+        if g not in cache:
+            shape = self.geom.geometryObjects[g].geometry
+            if hasattr(shape, "points"):
+                pts = np.asarray(shape.points(), dtype=float)
+            elif hasattr(shape, "vertices"):              # a mesh: its hull's points (the lowest point is one)
+                pts = np.asarray(_convex_hull(shape).points(), dtype=float)
+            else:
+                c, r = self._sph_c[g], self._sph_r[g]
+                pts = c + r * np.array([[x, y, z] for x in (-1, 1) for y in (-1, 1) for z in (-1, 1)], dtype=float)
+            cache[g] = pts
+        return cache[g]
 
     def check_traj(self, traj: Dict[str, np.ndarray], body: bool = True,
                    hands=None) -> Tuple[Optional[str], float]:
