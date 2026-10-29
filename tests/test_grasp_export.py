@@ -1,5 +1,6 @@
-"""Export for grasp: the arm server's checks, the approach end-pose rule, overwrite, atomic write,
-metadata, output directory. Synthetic sequences shaped like G1's bottle approaches; no robot."""
+"""Export for grasp: the arm server's checks, the role rules (approach / carry / serve / home), the
+stage path checks, overwrite, atomic write, metadata, output directory. Synthetic sequences shaped like
+G1's bottle approaches and carries; no robot."""
 import copy
 import json
 import os
@@ -13,6 +14,7 @@ import config
 import editor
 import g1_core as gc
 import grasp_export as gx
+import scene as scn
 import sequence as sq
 
 HOME = {s: np.array(config.HOME[s]) for s in config.SIDES}
@@ -21,7 +23,14 @@ PRE = {"right": [1.00896, -0.39064, -0.57994, 0.0392, 1.0054, -0.54387, 0.99776]
        "left": [0.86826, 0.3675, 0.67772, 0.20496, -0.94847, -0.73473, -1.25413]}
 END = {"right": [0.17464, -0.23523, 0.11564, -0.48406, 0.22327, 0.27864, -0.1711],
        "left": [0.18871, 0.20988, -0.04021, -0.3874, 0.01439, 0.1023, -0.09923]}
+# carry end poses of G1's recorded bottle carries (2026-10-28): hand ~0.23 m in front, raised
+CARRY = {"right": [0.3777, -0.26359, 0.10511, -0.73683, 1.18743, 0.12902, 0.03212],
+         "left": [0.36811, 0.25066, -0.07429, -0.67046, -1.28046, 0.12978, -0.15541]}
+IDLE = {s: np.array(config.ARM_SERVER_IDLE[s]) for s in config.SIDES}
 OPEN = {s: 1.0 for s in config.SIDES}
+def closed(side):
+    """Hands at the end of a pose: the side's hand closed (holding), the other open."""
+    return {s: 0.0 if s == side else 1.0 for s in config.SIDES}
 
 
 @pytest.fixture(scope="module")
@@ -86,8 +95,8 @@ def test_good_approach_exports(side, out, arms, cc):
 
 
 def test_carry_with_closed_hand_exports(out, arms, cc):
-    seq = sq.new_sequence(HOME, [_move("carry", "right", HOME["right"], PRE["right"], 1.5,
-                                       {"left": 1.0, "right": 0.0})])
+    seq = sq.new_sequence(HOME, [_move("carry", "right", HOME["right"], CARRY["right"], 2.0,
+                                       closed("right"))])
     path = export(seq, role="carry", obj="chips", arms=arms, cc=cc)
     assert os.path.basename(path) == "chips_right_carry.json"
     assert json.loads(open(path).read())["source"] is None
@@ -194,8 +203,10 @@ def test_approach_must_end_in_front(arms, cc):
     ps, tcp = gx.check(seq, "bottle", "right", "approach", arms, cc)
     assert tcp[0] < gx.APPROACH_MIN_X
     assert any("an approach must end in front of G1" in p for p in ps)
-    # a carry may end anywhere
-    assert gx.check(seq, "bottle", "right", "carry", arms, cc)[0] == []
+    # so must a carry and a serve (only their end pose counts)
+    for role in gx.POSE_ROLES:
+        assert any(f"a {role} must end in front of G1" in p
+                   for p in gx.check(seq, "bottle", "right", role, arms, cc)[0])
 
 
 def test_right_approach_must_not_cross_to_the_left(arms, cc):
@@ -229,6 +240,9 @@ def test_unknown_names():
     with pytest.raises(ValueError):
         gx.file_name("bottle", "both", "approach")
     assert gx.file_name("chips", "left", "carry") == "chips_left_carry"
+    assert gx.file_name("bottle", "right", "serve") == "bottle_right_serve"
+    with pytest.raises(ValueError):
+        gx.file_name("bottle", "right", "release")
 
 
 # ── files ──
@@ -294,3 +308,168 @@ def test_studio_exports_the_current_sequence(out, arms, cc, tmp_path, monkeypatc
     with pytest.raises(gx.GraspExportError) as e:                # the right arm moves: not a left sequence
         st.export_grasp("bottle", "left", "approach")
     assert any("the right arm moves" in p for p in e.value.problems)
+
+
+# ── roles: carry / serve poses, home ──
+
+def pose(side, q_end, name="pose", hand_end=None):
+    """A pose export: the arm moves from home to q_end (only the last frame counts)."""
+    return sq.new_sequence(HOME, [_move(name, side, HOME[side], q_end, 2.0, hand_end or closed(side))])
+
+
+def home(side, start=None, end=None):
+    """A home: from `start` (default G1's standing pose) back to the arm server's idle pose."""
+    start = HOME[side] if start is None else start
+    return sq.new_sequence(HOME, [_move("home", side, start, IDLE[side] if end is None else end, 2.0)])
+
+
+LOW_TABLE = dict(height=0.70)    # m, top just below the pelvis origin: the synthetic approach clears it
+
+
+def with_table(seq, **kw):
+    seq["scene"] = scn.Scene({"table": scn.Table(**{**LOW_TABLE, **kw})}).to_json()
+    return seq
+
+
+def test_idle_matches_the_arm_server():
+    """config.ARM_SERVER_IDLE is arm_positions.py IdlePosition: shoulder roll pi/8 * 1.1, mirrored."""
+    assert config.ARM_SERVER_IDLE["right"][1] == pytest.approx(-1.57079632 / 4 * 1.1, abs=1e-5)
+    assert np.allclose(np.array(config.ARM_SERVER_IDLE["left"]) * [1, -1, -1, 1, -1, 1, -1],
+                       config.ARM_SERVER_IDLE["right"])
+
+
+@pytest.mark.parametrize("role", ["carry", "serve"])
+@pytest.mark.parametrize("side", ["right", "left"])
+def test_pose_roles_export(role, side, out, arms, cc):
+    r = gx.export_result(pose(side, CARRY[side]), "chips", side, role, arms=arms, checker=cc)
+    assert r.path == str(out / f"chips_{side}_{role}.json")
+    data = json.loads(open(r.path).read())
+    assert (data["object"], data["side"], data["role"]) == ("chips", side, role)
+    assert r.tcp[0] > gx.APPROACH_MIN_X
+
+
+@pytest.mark.parametrize("role", ["carry", "serve"])
+def test_pose_must_end_on_its_side(role, arms, cc):
+    ps = problems(pose("left", CARRY["left"]), arms, cc, side="left", role=role)
+    assert ps == []
+    ps = problems(pose("right", CARRY["right"]), arms, cc, side="left", role=role)
+    assert any(f"a left {role} must end" in p or "the right arm moves" in p for p in ps)
+
+
+def test_pose_hand_may_be_closed_but_approach_not(arms, cc):
+    seq = pose("right", END["right"])                          # closed hand, ends in front
+    assert problems(seq, arms, cc, role="serve") == []
+    assert any("hand must be open" in p for p in problems(seq, arms, cc, role="approach"))
+
+
+@pytest.mark.parametrize("side", ["right", "left"])
+def test_home_has_no_object(side, out, arms, cc):
+    r = gx.export_result(home(side), "chips", side, "home", arms=arms, checker=cc, source="home_v1")
+    assert r.path == str(out / f"{side}_home.json")
+    data = json.loads(open(r.path).read())
+    assert (data["object"], data["side"], data["role"], data["source"]) == (None, side, "home", "home_v1")
+    sq.validate_sequence(data)
+    assert gx.server_problems(data, None, side, "home", arms) == []
+    # the object is ignored: the same file, also without one
+    gx.export(home(side), None, side, "home", arms=arms, checker=cc, overwrite=True)
+    assert sorted(os.listdir(out)) == [f"{side}_home.json"]
+
+
+def test_home_must_end_at_idle(arms, cc):
+    ps = problems(home("right", end=HOME["right"]), arms, cc, role="home")
+    assert any("the right arm ends 0.21 rad from the arm server's idle pose: a home must end at idle" in p
+               for p in ps), ps
+    near = IDLE["right"] + [0.0, 0.0, 0.0, 0.04, 0.0, 0.0, 0.0]        # within 0.05 rad
+    assert problems(home("right", end=near), arms, cc, role="home") == []
+    # a home may end anywhere in front or behind: no end-pose rule
+    assert gx.check(home("right"), None, "right", "home", arms, cc)[1][0] < gx.APPROACH_MIN_X
+
+
+def test_approach_must_start_near_idle(arms, cc):
+    seq = sq.new_sequence(HOME, [_move("from above", "right", PRE["right"], END["right"], 2.0)])
+    ps = problems(seq, arms, cc)
+    assert any("an approach must start near idle" in p for p in ps), ps
+    assert problems(approach("right"), arms, cc) == []          # starts at home: 0.21 rad from idle
+    assert problems(seq, arms, cc, role="serve") == []          # a pose may start anywhere
+
+
+# ── stage paths ──
+
+def test_joint_path_samples():
+    qa, qb = np.zeros(14), np.r_[np.zeros(13), 0.5]
+    t = gx.joint_path(qa, qb)
+    q = np.hstack([t["left"], t["right"]])
+    assert np.allclose(q[0], qa) and np.allclose(q[-1], qb)
+    assert np.max(np.abs(np.diff(q, axis=0))) <= gx.PATH_STEP + 1e-12 and len(q) == 26
+    assert len(gx.joint_path(qa, qa)["left"]) == 2
+
+
+def test_missing_partners_are_not_checked(out, arms, cc):
+    r = gx.export_result(home("right"), None, "right", "home", arms=arms, checker=cc)
+    assert r.checked == []
+    assert r.not_checked == [f"{o} {a} -> home ({o}_right_{a}.json not exported yet)"
+                             for o in gx.OBJECTS for a in ("serve", "carry", "approach")]
+    r = gx.export_result(pose("right", CARRY["right"]), "bottle", "right", "carry", arms=arms, checker=cc)
+    assert r.checked == ["bottle carry -> home"]
+    assert r.not_checked == ["bottle carry -> serve (bottle_right_serve.json not exported yet)"]
+
+
+def test_stage_paths_clear(out, arms, cc):
+    gx.export(pose("right", CARRY["right"]), "bottle", "right", "carry", arms=arms, checker=cc)
+    gx.export(approach("right"), "bottle", "right", "approach", arms=arms, checker=cc)
+    gx.export(pose("left", CARRY["left"]), "bottle", "left", "serve", arms=arms, checker=cc)   # other side
+    r = gx.export_result(pose("right", END["right"]), "bottle", "right", "serve", arms=arms, checker=cc)
+    assert r.checked == ["bottle carry -> serve"]
+    assert r.not_checked == ["bottle serve -> home (right_home.json not exported yet)"]
+    r = gx.export_result(home("right"), None, "right", "home", arms=arms, checker=cc)
+    assert r.checked == ["bottle serve -> home", "bottle carry -> home", "bottle approach -> home"]
+    assert len(r.not_checked) == 3 and all(x.startswith("chips ") for x in r.not_checked)
+
+
+def test_stage_path_through_the_table_is_refused(out, arms, cc):
+    """The approach ends above the table; the straight joint move down to the home's start (G1's
+    standing pose, hand below the top near the edge) sweeps the hand through the table top."""
+    table = scn.Scene({"table": scn.Table(**LOW_TABLE)})
+    with cc.using_scene(table):                                # both ends are clear of it
+        assert cc.check({s: np.array(END[s]) if s == "right" else HOME[s] for s in config.SIDES}) is None
+        assert cc.check(HOME) is None
+    gx.export(with_table(approach("right")), "bottle", "right", "approach", arms=arms, checker=cc)
+    for seq in (with_table(home("right")), home("right")):     # the approach's table counts as well
+        with pytest.raises(gx.GraspExportError) as e:
+            gx.export(seq, None, "right", "home", arms=arms, checker=cc)
+        hits = [p for p in e.value.problems if p.startswith("bottle approach -> home: ")]
+        assert len(hits) == 1 and "right hand" in hits[0] and "the table top (min 1 cm)" in hits[0], \
+            e.value.problems
+        assert hits[0].endswith("%") and " at " in hits[0]
+        assert len(e.value.not_checked) == 5
+        assert not os.path.exists(out / "right_home.json")
+    # without any table the same move is clear
+    gx.export(approach("right"), "bottle", "right", "approach", arms=arms, checker=cc, overwrite=True)
+    r = gx.export_result(home("right"), None, "right", "home", arms=arms, checker=cc)
+    assert r.checked == ["bottle approach -> home"]
+
+
+def test_every_colliding_path_is_listed(out, arms, cc):
+    for obj in gx.OBJECTS:
+        gx.export(with_table(approach("right")), obj, "right", "approach", arms=arms, checker=cc)
+    with pytest.raises(gx.GraspExportError) as e:
+        gx.export(home("right", end=HOME["right"]), None, "right", "home", arms=arms, checker=cc)
+    ps = e.value.problems
+    assert [p.split(":")[0] for p in ps if "->" in p] == ["bottle approach -> home", "chips approach -> home"]
+    assert any("a home must end at idle" in p for p in ps)       # with the other problems
+
+
+def test_unreadable_partner_is_not_checked(out, arms, cc):
+    out.mkdir()
+    (out / "bottle_right_serve.json").write_text("{not json")
+    r = gx.export_result(pose("right", CARRY["right"]), "bottle", "right", "carry", arms=arms, checker=cc)
+    assert r.not_checked[0].startswith("bottle carry -> serve (bottle_right_serve.json unreadable: ")
+
+
+def test_studio_exports_a_home(out, arms, cc, tmp_path, monkeypatch):
+    monkeypatch.setattr(config, "SEQUENCE_DIR", str(tmp_path / "seqs"))
+    st = editor.Studio(arms, cc)
+    st.add_move("right", "joint", "home", 2.0, OPEN, q_end={"right": IDLE["right"]})
+    r = st.export_grasp_result("bottle", "right", "home")
+    assert r.path == str(out / "right_home.json") and json.loads(open(r.path).read())["object"] is None
+    assert len(r.not_checked) == 6 and r.checked == []

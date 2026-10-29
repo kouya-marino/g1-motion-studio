@@ -110,6 +110,13 @@ Q_REST = {
     "left":  [0.25,  0.432, -0.01, 1.05,  0.08, 0.05,  0.01],
     "right": [0.25, -0.432,  0.01, 1.05, -0.08, 0.05, -0.01],
 }
+# The arm server's idle pose, copied from humanoid-g1 upper_body/arm_positions.py IdlePosition
+# (shoulder roll = kPi_8 * 1.1, wrist roll = WRIST_ROLL_BASE (0) +- 0.08). Export for grasp checks against
+# it: an approach starts near it, a home ends at it. Keep in sync with that file (not imported).
+ARM_SERVER_IDLE = {
+    "left":  [0.25,  0.43197, -0.01, 1.05,  0.08, 0.05,  0.01],
+    "right": [0.25, -0.43197,  0.01, 1.05, -0.08, 0.05, -0.01],
+}
 # Default home = G1's own default arm position (measured 2026-10-22 via player.py --read-pose,
 # both arms averaged and mirrored): elbows ~56 deg, upper arms slightly forward/out. VERIFY.
 HOME = {"left": [0.29, 0.22, -0.03, 0.98, 0.11, 0.02, -0.02],

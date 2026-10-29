@@ -347,9 +347,11 @@ def test_set_table_clamps(studio):
 
 # ── export for grasp ──
 
-def test_export_includes_the_table_check(clean_cc, arms, tmp_path):
+def test_export_includes_the_table_check(clean_cc, arms, tmp_path, monkeypatch):
     t = scn.Table(height=0.76)
     seq = _over_table_seq(arms, 0.03, t)
+    # about the table, not the approach start rule: let this sequence start "at idle"
+    monkeypatch.setattr(config, "ARM_SERVER_IDLE", {s: list(seq["home"][s]) for s in config.SIDES})
     assert gx.check(seq, "bottle", "right", "approach", arms, clean_cc)[0] == []
     seq["scene"] = scn.Scene({"table": t}).to_json()
     problems = gx.check(seq, "bottle", "right", "approach", arms, clean_cc)[0]
