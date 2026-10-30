@@ -7,6 +7,11 @@ args = sys.argv[1:]
 if "--read-pose" in args:
     print('POSE {"left": [0.1, 0.2, 0, 1.0, 0, 0, 0], "right": [0.1, -0.2, 0, 1.0, 0, 0, 0]}')
     sys.exit(0)
+if "--state-burst" in args:                 # many STATE lines as fast as possible, then exit
+    for i in range(3000):
+        print('STATE {"left": [0, 0, 0, 1, 0, 0, 0], "right": [0, 0, 0, 1, 0, 0, 0], "i": %d}' % i)
+    print("burst done", flush=True)
+    sys.exit(0)
 if "--monitor" in args:
     signal.signal(signal.SIGINT, lambda *_: sys.exit(0))
     while True:

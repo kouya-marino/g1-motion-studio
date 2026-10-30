@@ -709,7 +709,9 @@ class Studio:
 
 # ── Robot: player.py as a separate process ───────────────────────────────────────────────────────
 
-RUN_FILE = os.path.join(config.SEQUENCE_DIR, ".robot_run.json")   # not loadable by name (dot)
+# One new file per dry run in config.SEQUENCE_DIR (dot: not loadable by name), never rewritten: Play runs
+# exactly the file the dry run checked, and the player verifies its sha256 (--expect-sha256).
+RUN_PREFIX = ".robot_run_"
 PLAYER = os.path.join(config.HERE, "player.py")
 
 
@@ -755,20 +757,44 @@ class RobotRunner:
             except Exception as e:
                 print(f"robot runner: callback failed: {e!r}", file=sys.stderr)
 
+        # STATE lines: the pump only keeps the newest (1 slot); a separate thread draws it. Drawing never
+        # holds up reading the pipe, and when drawing is slow the older poses are skipped, not queued.
+        latest = {"line": None, "end": False}
+        cv = threading.Condition()
+
+        def draw():
+            while True:
+                with cv:
+                    while latest["line"] is None and not latest["end"]:
+                        cv.wait()
+                    line, latest["line"] = latest["line"], None
+                if line is None:
+                    return
+                call(lambda: self.on_state(json.loads(line)))
+
         def pump():
             out = []
-            for line in proc.stdout:
-                line = line.rstrip()
-                if line.startswith("STATE "):
-                    if self.on_state:
-                        call(lambda: self.on_state(json.loads(line[6:])))
-                    continue
-                if line and "UserWarning" not in line and not line.startswith("  self.geom"):
-                    out.append(line)
-                    call(self.on_line, line)
+            try:
+                for line in proc.stdout:
+                    line = line.rstrip()
+                    if line.startswith("STATE "):
+                        if self.on_state:
+                            with cv:
+                                latest["line"] = line[6:]
+                                cv.notify()
+                        continue
+                    if line and "UserWarning" not in line and not line.startswith("  self.geom"):
+                        out.append(line)
+                        call(self.on_line, line)
+            finally:
+                with cv:
+                    latest["end"] = True
+                    cv.notify()
             code = proc.wait()
             if on_done:
                 call(on_done, code, out)
+        if self.on_state:
+            threading.Thread(target=draw, daemon=True).start()
         threading.Thread(target=pump, daemon=True).start()
 
     def dry_run(self, sig: str, args: List[str], on_done) -> None:
@@ -2397,8 +2423,9 @@ class EditorApp:
         if hasattr(self, "run_btn"):
             self.run_btn.disabled = self.runner.dry_ok_for is None or self.runner.busy
 
-    def _run_args(self) -> List[str]:
-        args = [RUN_FILE, "--iface", self.iface.value.strip() or "eth0", "--speed", f"{float(self.speed.value):.2f}"]
+    def _run_args(self, run=None) -> List[str]:
+        path, sha = run or getattr(self, "_run", None) or ("", "")
+        args = [path, "--expect-sha256", sha, "--iface", self.iface.value.strip() or "eth0", "--speed", f"{float(self.speed.value):.2f}"]
         if not self.use_hands.value:
             args.append("--no-hands")
         if self.hold_end.value:
@@ -2412,7 +2439,7 @@ class EditorApp:
             return f"holds the end pose up to {config.HOLD_AT_END_MAX_S:.0f} s (STOP robot releases)"
         return "returns to start" if self.ret.value else "stays at the end"
 
-    def _run_signature(self) -> str:
+    def _run_signature(self, run=None) -> str:
         # Studio replaces (never mutates) its timeline on every change (home included), so the compiled
         # dense-trajectory JSON is rebuilt only when it changes, not on every keystroke/refresh.
         tl, scene = self.studio.tl, self.studio.scene
@@ -2424,20 +2451,49 @@ class EditorApp:
                 return ""
             c = self._sig_cache = (tl, scene, json.dumps([seq["home"], seq["steps"], seq["scene"]],
                                                          sort_keys=True))
-        return c[2] + json.dumps(self._run_args())
+        return c[2] + json.dumps(self._run_args(run))
+
+    def _robot_busy(self) -> bool:
+        """A dry run, robot run or pose read is running (the read-only live view gives way, so not it)."""
+        return self.runner.busy and self.runner.mode != "monitor"
 
     def _on_dry_run(self):
+        if self._robot_busy():
+            self._say("the player is running: wait for it (or STOP robot) before a new dry run")
+            return
+        import hashlib
+        import tempfile
+        path = None
         try:
-            with self.lock:
-                seq = self.studio.to_sequence()
-                sq.save(seq, RUN_FILE)
-                sig = self._run_signature()
+            with self.lock:                               # file and signature from the same timeline
+                seq = sq.validate_sequence(self.studio.to_sequence())
+                data = json.dumps(seq, indent=1).encode()
+                fd, path = tempfile.mkstemp(prefix=RUN_PREFIX, suffix=".json", dir=config.SEQUENCE_DIR)
+                with os.fdopen(fd, "wb") as f:
+                    f.write(data)
+                run = (path, hashlib.sha256(data).hexdigest())
+                sig = self._run_signature(run)
             self.robot_log = []
             self._robot_line("dry run ...")
             self.run_btn.disabled = True
-            self.runner.dry_run(sig, self._run_args(), lambda code, out: self._after_dry(code))
-        except (StepError, sq.SequenceError) as e:
+            old, self._run = getattr(self, "_run", None), run
+            try:
+                self.runner.dry_run(sig, self._run_args(run), lambda code, out: self._after_dry(code))
+            except StepError:
+                self._run = old
+                raise
+            path = None                                   # in use: kept until the next dry run
+            if old and os.path.exists(old[0]):
+                os.remove(old[0])
+            for f in os.listdir(config.SEQUENCE_DIR):      # left over by an earlier editor session
+                p = os.path.join(config.SEQUENCE_DIR, f)
+                if f.startswith(RUN_PREFIX) and p != run[0] and time.time() - os.path.getmtime(p) > 86400:
+                    os.remove(p)
+        except (StepError, sq.SequenceError, OSError) as e:
             self._say(str(e))
+        finally:
+            if path is not None and os.path.exists(path):
+                os.remove(path)
 
     def _after_dry(self, code: int):
         if self.live_view.value:
@@ -2447,6 +2503,9 @@ class EditorApp:
         self._say("dry run OK: Play on robot is enabled" if ok else "dry run refused: see the Robot log")
 
     def _on_play_robot(self, client):
+        if self._robot_busy():
+            self._say("the player is running: wait for it (or STOP robot)")
+            return
         if self.runner.dry_ok_for != self._run_signature():
             self._say("run the dry run first (the sequence or options changed since)")
             self.run_btn.disabled = True
@@ -2468,6 +2527,9 @@ class EditorApp:
                     word.value = ""
                     return
                 modal.close()
+                if self._robot_busy():
+                    self._say("the player is running: wait for it (or STOP robot)")
+                    return
                 try:
                     self.robot_log = []
                     self.run_btn.disabled = True
