@@ -16,11 +16,36 @@ Sequences are JSON files in `sequences/` (dense joint trajectories, radians, pel
 ## Branches: which setup is this?
 | Branch | Where the editor runs | Link to the robot |
 |---|---|---|
-| **`develop-g1`** (this one) | **on G1** (the Jetson); you open it in a browser over Wi-Fi | `player.py` on G1, DDS over **eth0** |
-| `develop-g1-pc` | **on your PC / laptop** (Ubuntu, macOS, Windows via WSL) | `g1_agent.py` on G1, the PC talks to it over **Wi-Fi**; `player.py` still runs on G1 |
+| `develop-g1` | **on G1** (the Jetson); you open it in a browser over Wi-Fi | `player.py` on G1, DDS over **eth0** |
+| **`develop-g1-pc`** (this one) | **on your PC / laptop** (Ubuntu, macOS, Windows via WSL) | `g1_agent.py` on G1, the PC talks to it over **Wi-Fi**; `player.py` still runs on G1 |
 
-On this branch everything lives and runs on G1: no agent, no PC setup. For the PC setup check out
-`develop-g1-pc` and read its README.
+On this branch **the editor runs on your PC** and the robot is reached through `g1_agent.py`
+(`MOTION_STUDIO_ROBOT` defaults to `remote` here). The same branch is checked out **on G1 too**, but only to
+run `g1_agent.py` (and the `player.py` it starts) — you don't edit on G1. Everything on G1 instead:
+`develop-g1` (or `MOTION_STUDIO_ROBOT=local` here).
+
+**Where what lives**
+| | PC (laptop) | G1 |
+|---|---|---|
+| Repo | this repo, `develop-g1-pc` (you work here: editor, Whole body, all sequences / whole-body files) | the same repo, `develop-g1-pc`, only to run the agent |
+| Runs | `python editor.py` → http://localhost:8080 (+ timeline :8083) | `python g1_agent.py` in tmux (:8090) |
+| Needs | Python ≥ 3.8 + `requirements-pc.txt`, Unitree's `g1_description` files (`MOTION_STUDIO_MODEL_DIR`), the token file. **No ROS, no Unitree SDK** | the g1_stack environment (as now) and the token file |
+
+**First-time setup**
+1. **PC**: copy this folder (with `.git`) from G1, `git checkout develop-g1-pc`, then *Running on a PC*
+   below (Python packages, robot model files).
+2. **G1**: in its copy, `git checkout develop-g1-pc` (the agent only exists on this branch).
+3. **Token** (on G1, once): `python3 -c 'import secrets; print(secrets.token_hex(32))' >
+   ~/Workspace/prashant/g1_stack/config/motion_agent.token && chmod 600 ~/Workspace/prashant/g1_stack/config/motion_agent.token`;
+   copy that file to the PC (keep it secret, `chmod 600`, never commit it; `*.token` is git-ignored) and set
+   `MOTION_STUDIO_AGENT_TOKEN_FILE` to its path on the PC.
+
+**Every session**
+1. G1: `tmux new -s agent` → `source ~/Workspace/prashant/g1_stack/env.sh && cd
+   ~/Workspace/prashant/g1_stack/apps/g1-motion-studio && python g1_agent.py`.
+2. PC: `python editor.py`, open http://localhost:8080; the Robot tab shows the connection to G1.
+
+Details: *Running on a PC* and *Remote mode* below.
 
 Code shared by both setups (editor, sequences, collision, player, whole body, …) is changed on
 **`develop-g1` first**, then merged into `develop-g1-pc` (`git checkout develop-g1-pc && git merge
@@ -237,7 +262,7 @@ The editor can start `player.py` for you; the player still does every check and 
 The editor and the Whole body tab run on any PC with Python ≥ 3.8; nothing in them needs the Unitree SDK,
 the hands driver or `systemctl` (only `player.py` does, and it stays on G1). Robot actions then go
 through the G1 agent (*Remote mode*); without it the Robot tab just says "not connected".
-1. Code: clone this repo (g1-motion-studio, `develop-g1`).
+1. Code: copy this repo from G1 (with `.git`), branch `develop-g1-pc`.
 2. Python: `python3 -m venv .venv && . .venv/bin/activate && pip install -r requirements-pc.txt`
    (numpy, pinocchio + coal via the `pin` wheels, viser 1.1.1, yourdfpy 0.0.60, trimesh, websockets).
    - **Ubuntu**: as above.
@@ -259,7 +284,8 @@ through the G1 agent (*Remote mode*); without it the Robot tab just says "not co
 Two ways to run, chosen by `MOTION_STUDIO_ROBOT` when the editor starts (the Robot tab's first line shows
 which, and in remote mode the connection, agent version, G1 busy / idle, web E-STOP, g1-armserver,
 hand ports and when rt/lowstate was last seen):
-- **local** (default, unchanged): everything on G1; the editor starts `player.py` itself.
+- **remote** (default on this branch): editor on the PC, robot through `g1_agent.py` on G1.
+- **local**: everything on G1; the editor starts `player.py` itself (as on `develop-g1`).
 - **remote**: the editor on a PC; `g1_agent.py` on G1 starts `player.py` there. Dry run, Play,
   STOP, Read pose / Take robot pose and Live robot view work as in local mode, with the same dialogs.
 

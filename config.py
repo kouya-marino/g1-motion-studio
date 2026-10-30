@@ -194,7 +194,7 @@ ARM_SERVER_UNIT = "g1-armserver"       # must be stopped while the player runs (
 # local  = player.py as a process next to the editor (the editor runs on G1; the default, as before).
 # remote = the editor runs on a PC and talks over Wi-Fi to g1_agent.py on G1, which runs player.py
 #          there (all of the player's checks stay on G1). See README "Remote mode".
-ROBOT_BACKEND = os.environ.get("MOTION_STUDIO_ROBOT", "local").strip().lower()
+ROBOT_BACKEND = os.environ.get("MOTION_STUDIO_ROBOT", "remote").strip().lower()   # develop-g1-pc: PC + G1 agent
 AGENT_URL = os.environ.get("MOTION_STUDIO_AGENT", "http://192.168.100.99:8090").strip()
 # g1_stack root (G1); on a PC only used for the default token path below.
 G1_STACK_DIR = os.environ.get("G1_STACK") or os.path.normpath(os.path.join(HERE, "..", ".."))
