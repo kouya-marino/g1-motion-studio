@@ -7,9 +7,9 @@ own balance controller).
 Run it inside tmux, with the Unitree remote in hand and 1 m clear around the arms. Stop the arm server
 (g1-armserver) first: there must be only one writer on rt/arm_sdk.
 
-Order: validate (speed + self-collision) -> read the measured pose -> summary (--dry-run stops) ->
-Enter -> weight 0->1 over WEIGHT_RAMP_S holding the measured pose -> min-jerk to the first sample ->
-play -> hold 1 s -> back to the measured pose (unless --no-return), or with --hold-at-end S keep holding
+Order: validate (speed + self-collision) -> arm lock (config.ARM_SDK_LOCK; not in --dry-run) -> read the
+measured pose -> summary (--dry-run stops) -> Enter -> weight 0->1 over WEIGHT_RAMP_S holding the measured
+pose -> min-jerk to the first sample -> play -> hold 1 s -> back to the measured pose (unless --no-return), or with --hold-at-end S keep holding
 the end pose up to S s (Ctrl+C / the editor's STOP ends the hold) -> ALWAYS weight ->0 over
 RELEASE_RAMP_S holding the last command (finally, Ctrl+C, SIGTERM, abort).
 
@@ -19,7 +19,9 @@ During a run stdout is written by a background thread (OutputWriter), so a slow 
 """
 import argparse
 import collections
+import fcntl
 import json
+import os
 import signal
 import subprocess
 import sys
@@ -247,6 +249,34 @@ def monitor(io) -> int:
         return 0
 
 
+def acquire_arm_lock(path: str = None) -> int:
+    """Exclusive, non-blocking flock on config.ARM_SDK_LOCK: only one player commands the arms. Returns the
+    fd; keep it open for the whole process (the lock goes with the process, also on a crash). Raises Abort
+    if another player holds it."""
+    path = path or config.ARM_SDK_LOCK
+    try:
+        fd = os.open(path, os.O_RDWR | os.O_CREAT, 0o666)
+    except OSError as e:
+        raise Abort(f"cannot open the arm lock {path} ({e})")
+    try:
+        fcntl.flock(fd, fcntl.LOCK_EX | fcntl.LOCK_NB)
+    except OSError:
+        try:
+            holder = os.pread(fd, 32, 0).decode(errors="replace").strip() or "?"
+        except OSError:
+            holder = "?"
+        os.close(fd)
+        raise Abort(f"another player (pid {holder}) is commanding the arms ({path} is locked): "
+                    "wait for it or STOP it first")
+    try:
+        os.fchmod(fd, 0o666)                   # the next user may lock it too (only the owner can chmod)
+    except OSError:
+        pass
+    os.ftruncate(fd, 0)
+    os.pwrite(fd, f"{os.getpid()}\n".encode(), 0)
+    return fd
+
+
 def arm_server_active() -> bool:
     return subprocess.run(["systemctl", "is-active", "--quiet", config.ARM_SERVER_UNIT]).returncode == 0
 
@@ -446,6 +476,15 @@ def uses_hands(seq: dict) -> bool:
 
 
 def main(argv=None) -> int:
+    held = []                                  # lock fds: kept for the whole run, closed after the release
+    try:
+        return _main(argv, held)
+    finally:
+        for fd in held:
+            os.close(fd)
+
+
+def _main(argv, held: list) -> int:
     ap = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
     ap.add_argument("file", nargs="?", help="sequence to play (not needed with --read-pose)")
     ap.add_argument("--iface", default="eth0", help="interface holding 192.168.123.164 (see `ip addr`)")
@@ -502,6 +541,13 @@ def main(argv=None) -> int:
     except (sq.SequenceError, Abort) as e:
         print(e)
         return 2
+    if not args.dry_run:
+        # Before anything can write (also before the hands and the DDS publisher); held until exit.
+        try:
+            held.append(acquire_arm_lock())
+        except Abort as e:
+            print(e)
+            return 2
     if not args.sim and arm_server_active():
         print(f"{config.ARM_SERVER_UNIT} is running (it also writes rt/arm_sdk and owns the hand ports). "
               "Stop it from Menu -> Modules first.")

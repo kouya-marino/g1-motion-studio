@@ -157,6 +157,9 @@ SPEED_MIN, SPEED_MAX = 0.25, 1.0       # allowed --speed range
 # Later than LOOP_LATE_ABORT_S (the arm was left without a fresh command that long): abort and release.
 LOOP_LATE_SHIFT_S = 0.02
 LOOP_LATE_ABORT_S = 0.3
+# Single writer on rt/arm_sdk: every commanding player run (also --sim) holds an exclusive flock on this file
+# for its whole lifetime; a second one refuses. Dry runs, --read-pose and --monitor send nothing: no lock.
+ARM_SDK_LOCK = os.environ.get("G1_ARM_SDK_LOCK", "/tmp/g1_arm_sdk.lock")
 
 # ── Motor temperatures (display only: the Robot tab and the 3D model; never affects playback) ──────
 # rt/lowstate reports two temperatures per motor (°C); the higher one decides the colour. G1 at rest

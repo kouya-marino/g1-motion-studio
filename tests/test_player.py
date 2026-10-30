@@ -386,3 +386,49 @@ def test_output_writer_reports_a_closed_reader():
     with pytest.raises(player.Abort, match="state output closed"):
         out.state({"left": [0] * 7})
     out.say("never raises")
+
+
+# ── M1: one commanding player at a time (flock on config.ARM_SDK_LOCK) ─────────────────────────
+
+def test_arm_lock_is_exclusive(tmp_path):
+    path = str(tmp_path / "arm.lock")
+    fd = player.acquire_arm_lock(path)
+    try:
+        with pytest.raises(player.Abort, match=rf"pid {os.getpid()}.*locked"):
+            player.acquire_arm_lock(path)                  # second fd, same process: refused
+        import subprocess
+        import sys
+        code = ("import sys, player\n"
+                "try:\n    player.acquire_arm_lock(sys.argv[1])\nexcept player.Abort as e:\n"
+                "    print(e); sys.exit(3)\n")
+        r = subprocess.run([sys.executable, "-c", code, path], cwd=config.HERE, capture_output=True, text=True)
+        assert r.returncode == 3 and "another player" in r.stdout
+    finally:
+        os.close(fd)
+    os.close(player.acquire_arm_lock(path))               # free again once the holder is gone
+
+
+def test_second_player_refuses_before_anything_is_sent(monkeypatch, tmp_path, seq):
+    path = str(tmp_path / "arm.lock")
+    monkeypatch.setattr(config, "ARM_SDK_LOCK", path)
+    monkeypatch.setattr(player, "arm_server_active", lambda: False)
+    built = []
+    monkeypatch.setattr(player, "RobotIO", lambda *a, **k: built.append(1) or (_ for _ in ()).throw(Boom()))
+    fd = player.acquire_arm_lock(path)                     # "the other player"
+    try:
+        assert player.main([EXAMPLE, "--yes"]) == 2
+        assert built == []                                 # refused before DDS was touched
+        clock = Clock()                                    # a dry run sends nothing: no lock needed
+        io = FakeIO(clock, _measured(seq, offset=0.0))
+        monkeypatch.setattr(player, "RobotIO", lambda *a, **k: io)
+        assert player.main([EXAMPLE, "--dry-run"]) == 0 and io.writes == []
+    finally:
+        os.close(fd)
+
+
+def test_player_releases_the_lock_when_it_ends(monkeypatch, tmp_path):
+    path = str(tmp_path / "arm.lock")
+    monkeypatch.setattr(config, "ARM_SDK_LOCK", path)
+    monkeypatch.setattr(player, "arm_server_active", lambda: True)   # stops right after taking the lock
+    assert player.main([EXAMPLE, "--yes"]) == 2
+    os.close(player.acquire_arm_lock(path))
