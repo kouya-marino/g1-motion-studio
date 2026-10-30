@@ -21,13 +21,10 @@ import pinocchio as pin
 import config
 import g1_core as gc
 import sequence as sq
+from errors import StepError  # noqa: F401 (defined there so the robot runner needs no pinocchio)
 
 RATE = config.TRAJ_RATE
 MOVE_TOL = 1e-6                     # rad / hand units: below this an old step "does not move"
-
-
-class StepError(ValueError):
-    """A step cannot be built; the message is shown to the user as is."""
 
 
 @dataclass

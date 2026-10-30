@@ -10,10 +10,20 @@ HERE = os.path.dirname(os.path.abspath(__file__))
 # and their own shapes are the hand's collision geometry (fingers.py, collision.py). MOTION_STUDIO_HANDS=0
 # switches back to the hand-less model (g1_29dof_rev_1_0.urdf, rubber-hand stub) with the hand capsule below.
 HANDS_MODEL = os.environ.get("MOTION_STUDIO_HANDS", "1") != "0"
-URDF_HANDS = os.path.join(HERE, "robot", "g1_29dof_inspire_dfq.urdf")   # links to ..._with_inspire_hand_DFQ.urdf
-URDF_NO_HANDS = os.path.join(HERE, "robot", "g1_29dof.urdf")   # VERIFY: links to g1_29dof_rev_1_0.urdf; G1's hardware revision
+# Where the model comes from. Default (G1): robot/, whose links point into g1_stack's third_party copy of
+# Unitree's g1_description. On a PC set MOTION_STUDIO_MODEL_DIR to a g1_description folder (the URDF files
+# below + meshes/), e.g. a clone of unitree_ros: .../unitree_ros/robots/g1_description.
+MODEL_DIR = os.environ.get("MOTION_STUDIO_MODEL_DIR", "").strip()
+if MODEL_DIR:
+    MODEL_DIR = os.path.abspath(os.path.expanduser(MODEL_DIR))
+    URDF_HANDS = os.path.join(MODEL_DIR, "g1_29dof_rev_1_0_with_inspire_hand_DFQ.urdf")
+    URDF_NO_HANDS = os.path.join(MODEL_DIR, "g1_29dof_rev_1_0.urdf")
+    MESH_DIR = MODEL_DIR                                   # package dir that contains meshes/
+else:
+    URDF_HANDS = os.path.join(HERE, "robot", "g1_29dof_inspire_dfq.urdf")   # links to ..._with_inspire_hand_DFQ.urdf
+    URDF_NO_HANDS = os.path.join(HERE, "robot", "g1_29dof.urdf")   # VERIFY: links to g1_29dof_rev_1_0.urdf; G1's hardware revision
+    MESH_DIR = os.path.join(HERE, "robot")                 # package dir that contains meshes/
 URDF_PATH = URDF_HANDS if HANDS_MODEL else URDF_NO_HANDS
-MESH_DIR = os.path.join(HERE, "robot")                     # package dir that contains meshes/
 ARM_JOINT_SUFFIXES = ("shoulder_pitch", "shoulder_roll", "shoulder_yaw", "elbow",
                       "wrist_roll", "wrist_pitch", "wrist_yaw")  # order of the 7 values per arm
 SIDES = ("left", "right")
@@ -179,6 +189,27 @@ INSPIRE_THUMB_ROTATE_CLOSED = 150      # thumb rotation kept across the palm whe
 # Set to a reason string to refuse every real (non-dry-run) playback; "" allows it.
 REAL_ROBOT_LOCKOUT = ""   # unlocked 2026-10-22 for the supervised re-test after the waist fix
 ARM_SERVER_UNIT = "g1-armserver"       # must be stopped while the player runs (single rt/arm_sdk writer)
+
+# ── Robot backend: where the editor's robot actions run ─────────────────────────────────────────
+# local  = player.py as a process next to the editor (the editor runs on G1; the default, as before).
+# remote = the editor runs on a PC and talks over Wi-Fi to g1_agent.py on G1, which runs player.py
+#          there (all of the player's checks stay on G1). See README "Remote mode".
+ROBOT_BACKEND = os.environ.get("MOTION_STUDIO_ROBOT", "local").strip().lower()
+AGENT_URL = os.environ.get("MOTION_STUDIO_AGENT", "http://192.168.100.99:8090").strip()
+# g1_stack root (G1); on a PC only used for the default token path below.
+G1_STACK_DIR = os.environ.get("G1_STACK") or os.path.normpath(os.path.join(HERE, "..", ".."))
+# Shared secret of the editor (PC) and the agent (G1): one line, never in git, chmod 600 (README).
+AGENT_TOKEN_FILE = os.environ.get("MOTION_STUDIO_AGENT_TOKEN_FILE",
+                                  os.path.join(G1_STACK_DIR, "config", "motion_agent.token"))
+AGENT_HOST = "0.0.0.0"
+AGENT_PORT = 8090
+AGENT_HEARTBEAT_S = 0.2                # s, the editor's heartbeat period on the agent's stream
+AGENT_HEARTBEAT_TIMEOUT_S = 1.0        # s without a heartbeat during a robot run -> STOP (smooth release)
+AGENT_SESSION_TIMEOUT_S = 3.0          # s without a heartbeat -> the agent drops that client (another may connect)
+AGENT_MAX_UPLOAD = 20 * 1024 * 1024    # bytes, largest sequence a dry run accepts
+# The latched web E-STOP (written by the WebApp backend, read by the arm server): while active the agent
+# refuses Play and stops a running one. Unreadable / corrupt = active, missing = not latched (as the arm server).
+ESTOP_STATE_FILE = os.environ.get("ESTOP_STATE_FILE") or os.path.join(G1_STACK_DIR, "config", "estop.json")
 
 # ── Editor ────────────────────────────────────────────────────────────────────────────────────
 EDITOR_HOST = "0.0.0.0"

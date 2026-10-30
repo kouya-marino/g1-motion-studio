@@ -8,6 +8,7 @@ You edit in a browser; the robot replays exactly what the preview showed.
 | `editor.py` | 3D web editor on **http://192.168.100.99:8080** | never |
 | `player.py` | replays a saved sequence through `rt/arm_sdk` | yes (you run it) |
 | `hands_test.py` | opens/closes one Inspire hand to confirm port and direction | hands only |
+| `g1_agent.py` | on G1: runs `player.py` for an editor on a PC (remote mode, port 8090) | through the player |
 
 Sequences are JSON files in `sequences/` (dense joint trajectories, radians, pelvis frame). Whole-body designs
 (legs, waist, arms) are simulation only, in `wholebody/`, and can never be played.
@@ -232,6 +233,90 @@ The editor can start `player.py` for you; the player still does every check and 
 7. **STOP** at any time releases the arms smoothly over 3 s (same as Ctrl+C). If the last browser
    disconnects (Wi-Fi drop, tab closed) or the editor exits, the run is stopped the same way.
 
+## Running on a PC (Ubuntu / macOS / Windows via WSL)
+The editor and the Whole body tab run on any PC with Python ≥ 3.8; nothing in them needs the Unitree SDK,
+the hands driver or `systemctl` (only `player.py` does, and it stays on G1). Robot actions then go
+through the G1 agent (*Remote mode*); without it the Robot tab just says "not connected".
+1. Code: clone this repo (g1-motion-studio, `develop-g1`).
+2. Python: `python3 -m venv .venv && . .venv/bin/activate && pip install -r requirements-pc.txt`
+   (numpy, pinocchio + coal via the `pin` wheels, viser 1.1.1, yourdfpy 0.0.60, trimesh, websockets).
+   - **Ubuntu**: as above.
+   - **macOS**: as above; if `pin` does not install, use conda-forge: `conda install -c conda-forge
+     pinocchio coal`, then `pip install viser==1.1.1 yourdfpy==0.0.60 trimesh websockets`.
+   - **Windows**: inside WSL 2 (Ubuntu) exactly as on Ubuntu; open the editor in the Windows browser at
+     http://localhost:8080 (WSL forwards localhost).
+3. Robot model: `robot/` links into g1_stack's `third_party`, which a PC does not have. Get Unitree's
+   `g1_description` (URDF + meshes; G1 uses unitree_ros `5994d4f`):
+   `git clone --filter=blob:none --sparse https://github.com/unitreerobotics/unitree_ros && cd unitree_ros &&
+   git sparse-checkout set robots/g1_description`, then
+   `export MOTION_STUDIO_MODEL_DIR=/path/to/unitree_ros/robots/g1_description` (it must hold
+   `g1_29dof_rev_1_0_with_inspire_hand_DFQ.urdf`, `g1_29dof_rev_1_0.urdf` and `meshes/`). Unset = `robot/`.
+4. `python editor.py`, open http://localhost:8080 (the timeline uses port 8083 too). Sequences and
+   whole-body files stay in this folder on the PC.
+5. Tests: `python -m pytest` (the agent tests need `fastapi`, `uvicorn` and `httpx` too).
+
+## Remote mode (editor on a PC, robot through g1_agent.py)
+Two ways to run, chosen by `MOTION_STUDIO_ROBOT` when the editor starts (the Robot tab's first line shows
+which, and in remote mode the connection, agent version, G1 busy / idle, web E-STOP, g1-armserver,
+hand ports and when rt/lowstate was last seen):
+- **local** (default, unchanged): everything on G1; the editor starts `player.py` itself.
+- **remote**: the editor on a PC; `g1_agent.py` on G1 starts `player.py` there. Dry run, Play,
+  STOP, Read pose / Take robot pose and Live robot view work as in local mode, with the same dialogs.
+
+| Setting (environment) | Default | |
+|---|---|---|
+| `MOTION_STUDIO_ROBOT` | `local` | `local` or `remote` |
+| `MOTION_STUDIO_AGENT` | `http://192.168.100.99:8090` | the agent on G1 (Wi-Fi IP) |
+| `MOTION_STUDIO_AGENT_TOKEN_FILE` | `$G1_STACK/config/motion_agent.token` | the shared token (PC and G1) |
+| `MOTION_STUDIO_MODEL_DIR` | `robot/` | the PC's g1_description (above) |
+
+**Token** (a secret: never in git, the repo ignores `*.token`). Once, on G1:
+```
+python3 -c 'import secrets; print(secrets.token_hex(32))' > ~/Workspace/prashant/g1_stack/config/motion_agent.token
+chmod 600 ~/Workspace/prashant/g1_stack/config/motion_agent.token
+```
+Copy the same file to the PC (e.g. `scp`), `chmod 600` it there, and point `MOTION_STUDIO_AGENT_TOKEN_FILE` at it.
+The agent refuses to start without the file, with a token shorter than 32 characters, or with a file others
+can read.
+
+**Start the agent on G1** (by hand, inside tmux, so a closed SSH session does not end it):
+```
+tmux new -s motion-agent
+source ~/Workspace/prashant/g1_stack/env.sh
+cd ~/Workspace/prashant/g1_stack/apps/g1-motion-studio
+python g1_agent.py            # --port 8090, --token-file FILE, --iface eth0
+```
+It logs every request, refusal and player line to the terminal. Then on the PC:
+```
+export MOTION_STUDIO_ROBOT=remote MOTION_STUDIO_AGENT=http://192.168.100.99:8090
+export MOTION_STUDIO_AGENT_TOKEN_FILE=~/motion_agent.token MOTION_STUDIO_MODEL_DIR=...
+python editor.py
+```
+
+What the agent does and refuses (the player keeps every one of its own checks: validation, joint limits,
+speed, collision, start offset, g1-armserver, the arm lock, the sha256 of the confirmed file):
+- Every request needs the token (`Authorization: Bearer`); wrong or missing → 401, nothing done.
+- **One editor at a time**: the first editor's stream holds the agent; a second is refused until the first
+  disconnects (or is silent for 3 s, `AGENT_SESSION_TIMEOUT_S`).
+- **Dry run** uploads the editor's run file (its sha256 checked on both sides); the agent saves it as
+  `sequences/.robot_run_agent_*.json` on G1, runs the player's dry run with G1's real start pose and
+  answers its output and a signature. **Play** names that upload, its sha256 and the signature; the
+  agent builds the player's command line itself (speed, hands, return / hold only; never `--force-start`).
+- Play is refused while the player runs, while the **web E-STOP is latched** (`config/estop.json`, read as
+  the arm server does: unreadable = latched) and while **g1-armserver** is active (or cannot be checked).
+- **Heartbeat**: the editor sends one every 0.2 s. None for **1 s during a run** (Wi-Fi lost, PC asleep,
+  editor killed) → the agent sends the editor's STOP: the player releases the arms smoothly over 3 s. A web
+  E-STOP latched during a run does the same. The player gets one SIGINT per run, however many STOPs come.
+- **STOP robot** in the editor = `POST /stop` (works without the stream too, e.g.
+  `curl -X POST -H "Authorization: Bearer $(cat TOKEN)" http://192.168.100.99:8090/stop`). If the agent
+  cannot be reached, the editor closes the stream, so the heartbeat stop follows within 1 s.
+- Plain HTTP on the robot Wi-Fi: the token keeps other clients out, it is not encrypted.
+
+API (all with the token; the actions with the stream's `X-Session`): `GET /status`, `GET /log`,
+`POST /dry-run` {content, sha256, options}, `POST /play` {run_id, sha256, signature}, `POST /stop`,
+`POST /read-pose`, `POST /live` {on}; `WS /stream`: hello, log, state (newest only), result, status; the
+editor sends `{"type": "hb"}`.
+
 ## Export for grasp (arm server sequence grasp)
 The arm server grasps a bottle or a chips bag in stages, from files recorded here (Sequence tab → File →
 **Export for grasp**). Two kinds: a **sequence** is played as recorded; a **pose** is only its last
@@ -303,6 +388,8 @@ from; null if never saved) and `exported` (time). It is written to a temporary f
 - [ ] Pelvis height (`PELVIS_HEIGHT` 0.708 m, odometry): tape, floor to the pelvis origin, standing.
 - [ ] Target sizes match the real bottle and chips bag.
 - [ ] Ctrl+C during motion releases the arms smoothly.
+- [ ] Remote mode (agent in tmux, editor on the PC): status, live view, read pose, dry run, a short play,
+      STOP; then pull the PC's Wi-Fi during a slow play: the arms release within ~1 s.
 - [ ] URDF revision: `robot/g1_29dof.urdf` → `g1_29dof_rev_1_0.urdf`; confirm G1 is rev 1.0.
 
 ## G1 differences from the original spec
@@ -325,6 +412,10 @@ from; null if never saved) and `exported` (time). It is written to a temporary f
 | Player: "g1-armserver is running" | stop it from WebApp Menu → Modules |
 | Player: "no rt/lowstate" | robot on? `--iface` is the interface with 192.168.123.164 (`ip addr`) |
 | Player: start offset above 60° | move the arms closer to the first pose, rebuild with a home near rest, or `--force-start` |
+| Robot tab: "remote ... not connected" | agent running in tmux on G1? `MOTION_STUDIO_AGENT` URL / port 8090 reachable from the PC? |
+| "token refused" / agent answers 401 | the PC and G1 token files differ; copy G1's file again |
+| "another client is connected" | another editor holds the agent; close it (freed 3 s after it goes silent) |
+| Agent will not start: token file | create it as in *Remote mode*, `chmod 600` |
 | "frequent overruns" after a run | set `CONTROL_HZ = 100` in `config.py` |
 
 Measured on G1 (2026-10-22): IK 8–9 ms per full solve from a nearby start (200/200 round trips per arm
