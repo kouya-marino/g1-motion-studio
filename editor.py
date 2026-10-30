@@ -755,20 +755,44 @@ class RobotRunner:
             except Exception as e:
                 print(f"robot runner: callback failed: {e!r}", file=sys.stderr)
 
+        # STATE lines: the pump only keeps the newest (1 slot); a separate thread draws it. Drawing never
+        # holds up reading the pipe, and when drawing is slow the older poses are skipped, not queued.
+        latest = {"line": None, "end": False}
+        cv = threading.Condition()
+
+        def draw():
+            while True:
+                with cv:
+                    while latest["line"] is None and not latest["end"]:
+                        cv.wait()
+                    line, latest["line"] = latest["line"], None
+                if line is None:
+                    return
+                call(lambda: self.on_state(json.loads(line)))
+
         def pump():
             out = []
-            for line in proc.stdout:
-                line = line.rstrip()
-                if line.startswith("STATE "):
-                    if self.on_state:
-                        call(lambda: self.on_state(json.loads(line[6:])))
-                    continue
-                if line and "UserWarning" not in line and not line.startswith("  self.geom"):
-                    out.append(line)
-                    call(self.on_line, line)
+            try:
+                for line in proc.stdout:
+                    line = line.rstrip()
+                    if line.startswith("STATE "):
+                        if self.on_state:
+                            with cv:
+                                latest["line"] = line[6:]
+                                cv.notify()
+                        continue
+                    if line and "UserWarning" not in line and not line.startswith("  self.geom"):
+                        out.append(line)
+                        call(self.on_line, line)
+            finally:
+                with cv:
+                    latest["end"] = True
+                    cv.notify()
             code = proc.wait()
             if on_done:
                 call(on_done, code, out)
+        if self.on_state:
+            threading.Thread(target=draw, daemon=True).start()
         threading.Thread(target=pump, daemon=True).start()
 
     def dry_run(self, sig: str, args: List[str], on_done) -> None:

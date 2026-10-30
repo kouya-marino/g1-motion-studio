@@ -152,6 +152,11 @@ TRACKING_ERR_TIME = 0.3                # s the error may last before abort
 LOWSTATE_TIMEOUT = 0.2                 # s without rt/lowstate during playback -> abort
 LOWSTATE_FIRST_TIMEOUT = 5.0           # s to wait for the first rt/lowstate
 SPEED_MIN, SPEED_MAX = 0.25, 1.0       # allowed --speed range
+# Control loop timing (player.py). A tick later than LOOP_LATE_SHIFT_S does not catch up with a burst of
+# commands: the trajectory pauses (its schedule shifts by the lateness) and continues from the last command.
+# Later than LOOP_LATE_ABORT_S (the arm was left without a fresh command that long): abort and release.
+LOOP_LATE_SHIFT_S = 0.02
+LOOP_LATE_ABORT_S = 0.3
 
 # ── Motor temperatures (display only: the Robot tab and the 3D model; never affects playback) ──────
 # rt/lowstate reports two temperatures per motor (°C); the higher one decides the colour. G1 at rest

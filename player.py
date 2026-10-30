@@ -12,12 +12,18 @@ Enter -> weight 0->1 over WEIGHT_RAMP_S holding the measured pose -> min-jerk to
 play -> hold 1 s -> back to the measured pose (unless --no-return), or with --hold-at-end S keep holding
 the end pose up to S s (Ctrl+C / the editor's STOP ends the hold) -> ALWAYS weight ->0 over
 RELEASE_RAMP_S holding the last command (finally, Ctrl+C, SIGTERM, abort).
+
+Timing: a control tick later than LOOP_LATE_SHIFT_S never catches up with a burst; the trajectory pauses
+(its schedule shifts) and goes on from the last command; later than LOOP_LATE_ABORT_S aborts (release).
+During a run stdout is written by a background thread (OutputWriter), so a slow reader cannot stall the loop.
 """
 import argparse
+import collections
 import json
 import signal
 import subprocess
 import sys
+import threading
 import time
 from typing import Callable, Dict, Optional
 
@@ -155,6 +161,73 @@ def print_state(d: dict) -> None:
         raise Abort(f"state output closed ({e})")
 
 
+class OutputWriter:
+    """Stdout for a run, written by a background thread so the control loop never blocks on the pipe (a
+    slow editor stops reading -> the pipe fills -> print() would stall the loop mid-motion).
+
+    state(d): 1-slot, drop-oldest: only the newest STATE line waits; older ones are dropped (counted).
+    say(...): log lines, queued in order (the oldest are dropped beyond LOG_QUEUE). Neither ever blocks
+    nor raises, except that state() raises Abort once the output is gone (editor closed: nobody watches),
+    as print_state does."""
+
+    LOG_QUEUE = 500
+
+    def __init__(self, write: Optional[Callable[[str], None]] = None):
+        self._write = write if write is not None else self._print
+        self._cv = threading.Condition()
+        self._state: Optional[dict] = None
+        self._lines = collections.deque(maxlen=self.LOG_QUEUE)
+        self._closing = False
+        self.dropped_states = 0
+        self.error: Optional[BaseException] = None
+        self._thread = threading.Thread(target=self._loop, name="player-output", daemon=True)
+        self._thread.start()
+
+    @staticmethod
+    def _print(line: str) -> None:
+        print(line, flush=True)
+
+    def state(self, d: dict) -> None:
+        if self.error is not None:
+            raise Abort(f"state output closed ({self.error})")
+        with self._cv:
+            if self._state is not None:
+                self.dropped_states += 1
+            self._state = d
+            self._cv.notify()
+
+    def say(self, *args, sep: str = " ", **_kw) -> None:
+        with self._cv:
+            self._lines.append(sep.join(str(a) for a in args))
+            self._cv.notify()
+
+    def _loop(self) -> None:
+        while True:
+            with self._cv:
+                while not self._lines and self._state is None and not self._closing:
+                    self._cv.wait()
+                if self._lines:
+                    line = self._lines.popleft()
+                elif self._state is not None:
+                    line, self._state = self._state, None
+                else:
+                    return                                 # closing and drained
+            if self.error is not None:
+                continue                                   # output gone: drop the rest
+            try:
+                self._write(line if isinstance(line, str) else "STATE " + json.dumps(line))
+            except Exception as e:                         # OSError: the reader is gone
+                self.error = e
+
+    def close(self, timeout: float = 2.0) -> bool:
+        """Flush what is queued (up to `timeout` s; a stuck reader cannot hold the process). True if done."""
+        with self._cv:
+            self._closing = True
+            self._cv.notify()
+        self._thread.join(timeout)
+        return not self._thread.is_alive()
+
+
 def monitor(io) -> int:
     """Read-only: print the measured pose ~30 Hz until Ctrl+C / SIGTERM. Never sends anything."""
     signal.signal(signal.SIGTERM, lambda *_: (_ for _ in ()).throw(KeyboardInterrupt()))
@@ -193,9 +266,25 @@ class Player:
         self.last_hand: Optional[Dict[str, float]] = None   # last hand values sent (only with hands)
         self.worst_overrun = 0.0
         self.overruns_5ms = 0
+        self.stalls = 0                       # ticks later than LOOP_LATE_SHIFT_S (the trajectory paused)
+        self.worst_stall = 0.0
         self._err_since: Optional[float] = None
         self.dt = 1.0 / config.CONTROL_HZ
         self.holding = False                  # in the hold at the end (the sequence itself is done)
+
+    def _stall_shift(self, deadline: float, abort: bool = True) -> float:
+        """Never catch up with a burst: a tick later than LOOP_LATE_SHIFT_S returns the lateness, by which the
+        caller shifts its schedule (the trajectory pauses for the stall and goes on from the last command).
+        Later than LOOP_LATE_ABORT_S: Abort (the caller's release follows) unless abort=False (release)."""
+        late = self.now() - deadline
+        if late <= config.LOOP_LATE_SHIFT_S:
+            return 0.0
+        self.stalls += 1
+        self.worst_stall = max(self.worst_stall, late)
+        if abort and late > config.LOOP_LATE_ABORT_S:
+            raise Abort(f"control loop stalled {late * 1000:.0f} ms (limit {config.LOOP_LATE_ABORT_S * 1000:.0f} ms)")
+        self.log(f"control loop {late * 1000:.0f} ms late: trajectory paused, continuing from the last command")
+        return late
 
     # one control tick at an absolute deadline
     def _tick(self, deadline: float, q: Dict[str, np.ndarray], weight: float, hand=None, check=True):
@@ -231,6 +320,7 @@ class Player:
         n = max(1, int(round(duration / self.dt)))
         t0 = self.now()
         for k in range(1, n + 1):
+            t0 += self._stall_shift(t0 + k * self.dt)
             f = k / n
             self._tick(t0 + k * self.dt, q_at(f), w_at(f), hand_at(f) if hand_at else None, check)
 
@@ -272,6 +362,10 @@ class Player:
         n = max(1, int(round(config.RELEASE_RAMP_S / self.dt)))
         t0 = self.now()
         for k in range(1, n + 1):
+            try:
+                t0 += self._stall_shift(t0 + k * self.dt, abort=False)   # the weight too: never a jump
+            except Exception:
+                pass
             deadline = t0 + k * self.dt
             late = self.now() - deadline
             if late < 0:
@@ -459,33 +553,37 @@ def main(argv=None) -> int:
         raise Abort("SIGTERM")
     signal.signal(signal.SIGTERM, on_term)
 
-    player = Player(io, hands, speed=args.speed, log=say, state_out=print_state if args.stream_state else None)
+    # From here on stdout is written by a background thread: a slow reader can never stall the loop.
+    out = OutputWriter()
+    player = Player(io, hands, speed=args.speed, log=out.say, state_out=out.state if args.stream_state else None)
     code = 0
     try:
         player.run(seq, q_meas, back=not args.no_return, hold_end=args.hold_at_end)
-        say("done")
+        out.say("done")
     except KeyboardInterrupt:
         if player.holding:                     # the sequence finished; STOP just ends the hold
-            say("hold ended by STOP")
+            out.say("hold ended by STOP")
         else:
-            say("aborted: Ctrl+C")
+            out.say("aborted: Ctrl+C")
             code = 1
     except Abort as e:
-        say(f"aborted: {e}")
+        out.say(f"aborted: {e}")
         code = 1
     finally:
         signal.signal(signal.SIGINT, signal.SIG_IGN)       # a second Ctrl+C must not cut the release
         signal.signal(signal.SIGTERM, signal.SIG_IGN)
-        say(f"releasing arms over {config.RELEASE_RAMP_S:.0f} s ...")   # say(): never raises
+        out.say(f"releasing arms over {config.RELEASE_RAMP_S:.0f} s ...")   # never raises nor blocks
         player.release()
         if hands is not None:
             hands.close()
             if hands.errors:
-                say("hand errors:", *hands.errors[:5], sep="\n  ")
-        say(f"released. worst loop overrun {player.worst_overrun * 1000:.1f} ms, "
-            f"{player.overruns_5ms} overruns above 5 ms")
+                out.say("hand errors:", *hands.errors[:5], sep="\n  ")
+        out.say(f"released. worst loop overrun {player.worst_overrun * 1000:.1f} ms, "
+                f"{player.overruns_5ms} overruns above 5 ms, {player.stalls} stalls above "
+                f"{config.LOOP_LATE_SHIFT_S * 1000:.0f} ms (worst {player.worst_stall * 1000:.0f} ms)")
         if player.overruns_5ms > 0.01 * config.CONTROL_HZ * total:
-            say("frequent overruns: set CONTROL_HZ = 100 in config.py")
+            out.say("frequent overruns: set CONTROL_HZ = 100 in config.py")
+        out.close()
     return code
 
 

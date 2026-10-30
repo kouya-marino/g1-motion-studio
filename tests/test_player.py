@@ -250,3 +250,139 @@ def test_hold_at_end_keeps_the_last_pose(seq):
 
 def test_hold_at_end_limit():
     assert player.main([EXAMPLE, "--dry-run", "--hold-at-end", str(config.HOLD_AT_END_MAX_S + 1)]) == 2
+
+
+# ── H1: a stalled loop never catches up with a burst; the live state output never blocks it ──────
+
+class StallIO(FakeIO):
+    """Each write at or after a listed time blocks the (virtual) clock once by the given seconds, as a
+    blocking stdout pipe or a slow hand port would."""
+
+    def __init__(self, clock, q0, stalls):
+        super().__init__(clock, q0)
+        self.stalls = sorted(stalls)
+
+    def write(self, q, weight):
+        super().write(q, weight)
+        if self.stalls and self.clock.t >= self.stalls[0][0]:
+            self.clock.t += self.stalls.pop(0)[1]
+
+
+def _speeds(io):
+    """Commanded joint speed (rad/s) between consecutive writes."""
+    t = np.array([x[0] for x in io.writes])
+    qs = np.array([np.concatenate([x[1]["left"], x[1]["right"]]) for x in io.writes])
+    dq = np.max(np.abs(np.diff(qs, axis=0)), axis=1)
+    dt = np.diff(t)
+    assert np.all(dt > 0), "two commands at the same instant: a burst"
+    return dq / dt
+
+
+def _move_times(io):
+    """Virtual times at which the commanded pose changed (excludes ramp-in/out holds)."""
+    return [b[0] for a, b in zip(io.writes, io.writes[1:])
+            if any(not np.allclose(a[1][s], b[1][s]) for s in config.SIDES)]
+
+
+def test_stall_pauses_the_trajectory_instead_of_a_burst(seq):
+    clock = Clock()
+    t_stall = config.WEIGHT_RAMP_S + config.MOVE_TO_START_S + 1.0          # mid-play
+    io = StallIO(clock, _measured(seq), [(t_stall, 0.2), (t_stall + 2.0, 0.25)])
+    logs = []
+    p = player.Player(io, now=clock.now, sleep=clock.sleep, log=logs.append)
+    p.run(seq, _measured(seq))
+    p.release()
+    assert p.stalls == 2 and abs(p.worst_stall - 0.25) < 0.01
+    assert sum("trajectory paused" in str(l) for l in logs) == 2
+    v = _speeds(io)
+    assert np.max(v) <= config.MAX_JOINT_SPEED * 1.05                       # per second, through the stalls
+    # the run took the stall time longer, i.e. the trajectory paused rather than skipped ahead
+    c0 = Clock()
+    _run(seq, FakeIO(c0, _measured(seq)), c0)
+    assert abs((clock.t - c0.t) - 0.45) < 0.02
+    assert io.writes[-1][2] == 0.0
+
+
+def test_stall_beyond_the_limit_aborts_and_releases_smoothly(seq):
+    clock = Clock()
+    t_stall = config.WEIGHT_RAMP_S + config.MOVE_TO_START_S + 1.0
+    io = StallIO(clock, _measured(seq), [(t_stall, config.LOOP_LATE_ABORT_S + 0.05)])
+    p = player.Player(io, now=clock.now, sleep=clock.sleep, log=lambda *_: None)
+    with pytest.raises(player.Abort, match="stalled"):
+        p.run(seq, _measured(seq))
+    n_before = len(io.writes)
+    p.release()
+    assert np.max(_speeds(io)) <= config.MAX_JOINT_SPEED * 1.05
+    rel = [x for x in io.writes[n_before:]]
+    assert all(np.allclose(x[1][s], io.writes[n_before - 1][1][s]) for x in rel for s in config.SIDES)
+    w = [x[2] for x in io.writes]
+    assert w[-1] == 0.0 and max(abs(a - b) for a, b in zip(w, w[1:])) < 0.01
+
+
+def test_release_stall_does_not_drop_the_weight_at_once(seq):
+    clock = Clock()
+    io = FakeIO(clock, _measured(seq))
+    p = player.Player(io, now=clock.now, sleep=clock.sleep, log=lambda *_: None)
+    p.ramp_in(_measured(seq))
+    n0 = len(io.writes)
+    orig = io.write
+
+    def slow_once(q, w, state={"done": False}):
+        orig(q, w)
+        if not state["done"] and w < 0.5:
+            state["done"] = True
+            clock.t += 1.0                                                   # long stall mid-release
+    io.write = slow_once
+    p.release()
+    w = [x[2] for x in io.writes[n0 - 1:]]
+    assert w[-1] == 0.0 and max(abs(a - b) for a, b in zip(w, w[1:])) < 0.01
+
+
+def test_small_lateness_is_caught_up_without_pausing(seq):
+    clock = Clock()
+    t0 = config.WEIGHT_RAMP_S + config.MOVE_TO_START_S + 1.0
+    io = StallIO(clock, _measured(seq), [(t0, config.LOOP_LATE_SHIFT_S / 2)])
+    p = player.Player(io, now=clock.now, sleep=clock.sleep, log=lambda *_: None)
+    p.run(seq, _measured(seq))
+    assert p.stalls == 0                                                     # jitter: no pause
+    qs = np.array([np.concatenate([x[1]["left"], x[1]["right"]]) for x in io.writes])
+    # the catch-up is bounded by the threshold: at most LOOP_LATE_SHIFT_S of trajectory at once
+    assert np.max(np.abs(np.diff(qs, axis=0))) <= config.MAX_JOINT_SPEED * (config.LOOP_LATE_SHIFT_S + p.dt)
+
+
+def test_blocking_state_output_does_not_delay_ticks(seq):
+    import threading
+    import time
+    gate = threading.Event()
+    written = []
+
+    def blocking_write(line):                       # the editor stopped reading: the pipe is full
+        gate.wait()
+        written.append(line)
+    out = player.OutputWriter(blocking_write)
+    clock = Clock()
+    io = FakeIO(clock, _measured(seq))
+    p = player.Player(io, now=clock.now, sleep=clock.sleep, log=out.say, state_out=out.state)
+    done = threading.Event()
+    th = threading.Thread(target=lambda: (p.run(seq, _measured(seq)), p.release(), done.set()), daemon=True)
+    t = time.time()
+    th.start()
+    assert done.wait(30.0), "the control loop blocked on the state output"
+    assert time.time() - t < 30.0 and p.stalls == 0
+    assert out.dropped_states > 100                  # older STATE lines dropped, never queued up
+    gate.set()
+    assert out.close(5.0)
+    states = [l for l in written if l.startswith("STATE ")]
+    assert len(states) <= 2                          # only the newest one waited
+    assert any("step 1/" in l for l in written)      # log lines kept, in order
+
+
+def test_output_writer_reports_a_closed_reader():
+    def broken(line):
+        raise BrokenPipeError("editor gone")
+    out = player.OutputWriter(broken)
+    out.state({"left": [0] * 7})
+    out.close(2.0)
+    with pytest.raises(player.Abort, match="state output closed"):
+        out.state({"left": [0] * 7})
+    out.say("never raises")
