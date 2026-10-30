@@ -1143,13 +1143,13 @@ class EditorApp:
             with g.add_folder("Info", expand_by_default=False):
                 self.info_md = g.add_markdown(self._info_text())
 
-        self.arm_dd.on_update(lambda _: self._on_arm())
+        self.arm_dd.on_update(lambda ev: self._on_arm(ev))
         self.gizmo.on_update(lambda _: self._on_gizmo())
         self.move_btn.on_click(lambda _: self._on_move_xyz())
         for i, sl in enumerate(self.sliders):
-            sl.on_update(lambda _, i=i: self._on_slider(i))
+            sl.on_update(lambda ev, i=i: self._on_slider(i, ev))
         for s, sl in self.hand_sliders.items():
-            sl.on_update(lambda _, s=s: self._on_hand_slider(s))
+            sl.on_update(lambda ev, s=s: self._on_hand_slider(s, ev))
         self.add_btn.on_click(lambda _: self._guard(self._on_add, None))
         self.pick_btn.on_click(lambda _: self._guard(self._on_pick, None))
         self.plan_btn.on_click(lambda _: self._guard(self._on_plan, None))
@@ -1575,8 +1575,10 @@ class EditorApp:
                 if name in self.urdf_names:
                     q_full[self.urdf_names.index(name)] = v
 
-    def _on_hand_slider(self, s: str) -> None:
+    def _on_hand_slider(self, s: str, ev=None) -> None:
         with self.lock:
+            if ev is not None and ev.client is not None:
+                self._arm_view()                 # a user's change, not _changed() setting the slider
             self.hands[s] = float(self.hand_sliders[s].value)
             if not self._playing:
                 self._refresh()                  # fingers, collision and CoM follow the hand value
@@ -1658,6 +1660,7 @@ class EditorApp:
         if self.studio.tl is not self._seen_tl:
             self._seen_tl = self.studio.tl
             if not self._playing:
+                self._arm_view()                 # the arm pose follows the edit: show it
                 b = self._sel_block()
                 t = b.start + b.duration if b is not None else self.studio.total_time()
                 self.q, self.hands = self.studio.pose_at(t)
@@ -1686,13 +1689,15 @@ class EditorApp:
                 op = body.get("op")
                 b = self.studio.tl.find(str(body.get("id")))
                 if op == "select":
+                    note = self._arm_view()
                     self.sel = b.id
-                    self._say(f"selected '{b.name}' ({b.side}, {self._span(b)})")
+                    self._say(f"{note}selected '{b.name}' ({b.side}, {self._span(b)})")
                 elif op == "set_times":
                     self.studio.set_times(b.id, float(body["start"]), float(body["duration"]))
+                    note = self._arm_view()
                     self.sel = b.id
                     b = self.studio.tl.find(b.id)
-                    self._say(f"'{b.name}' ({b.side}): {self._span(b)}")
+                    self._say(f"{note}'{b.name}' ({b.side}): {self._span(b)}")
                 else:
                     raise StepError(f"unknown timeline edit {op!r}")
             except StepError as e:
@@ -1807,8 +1812,10 @@ class EditorApp:
                         f"/seq/{s}/path", path, thickness=0.004, color=self.PATH_COLOR[s]))
 
     # ── callbacks ──
-    def _on_arm(self):
+    def _on_arm(self, ev=None):
         with self.lock:
+            if ev is None or ev.client is not None:
+                self._arm_view()
             self.side = self.arm_dd.value
             arm = self.studio.arms[self.side]
             self._syncing = True
@@ -1830,10 +1837,12 @@ class EditorApp:
             if not self.studio.cc.check(self.q, hands=self.hands):
                 self._say("ok" if ok else "target not reached (out of reach?)")
 
-    def _on_slider(self, i: int):
+    def _on_slider(self, i: int, ev=None):
         if self._syncing or self._playing:
             return
         with self.lock:
+            if ev is None or ev.client is not None:
+                self._arm_view()
             self.q[self.side][i] = float(self.sliders[i].value)
             self._refresh(move_gizmo=True)
             if not self.studio.cc.check(self.q, hands=self.hands):
@@ -1841,6 +1850,7 @@ class EditorApp:
 
     def _on_move_xyz(self):
         with self.lock:
+            self._arm_view()
             rot = gc.se3_from(self.gizmo.position, self.gizmo.wxyz).rotation
             target = pin.SE3(rot, np.asarray(self.xyz.value, dtype=float))
             q, ok = self.studio.solve_anywhere(self.side, target, self.q[self.side])
@@ -1975,6 +1985,7 @@ class EditorApp:
                 b = self.studio.tl.find(block_id)
             except StepError:
                 return                           # the block is gone (stale click)
+            self._arm_view()
             pose = self.studio.point_pose(block_id)
             self._edit = block_id
             self._edit_gizmo = self.server.scene.add_transform_controls(
@@ -2188,9 +2199,26 @@ class EditorApp:
                 self._say("not deleted")
 
     def _on_play(self):
-        if self._playing or not self.studio.tl.blocks():
+        if self._playing:
             return
-        threading.Thread(target=self._play, daemon=True).start()
+        if not self.studio.tl.blocks():
+            self._say("no blocks to preview")
+            return
+        with self.lock:
+            note = self._arm_view()
+        threading.Thread(target=self._play, args=(note,), daemon=True).start()
+
+    def _arm_view(self) -> str:
+        """The 3D model back to the arm editor (whole-body view off) before an arm-editor action that moves
+        the arm pose (preview, a timeline block, Build-tab edits): with the whole-body view on, the model
+        would not move. Returns a note for the status line ("" if it was off already). The live robot view
+        keeps priority: the model goes on showing the robot until it ends."""
+        if not self.wbp.view:
+            return ""
+        self.wbp._set_view(False)
+        note = "whole-body view off (the 3D model shows the arm editor again)"
+        self._say(note)
+        return note + "; "
 
     def _animate(self, frames, duration: float, on_time=None, hands=None):
         """Show frames ({side: (n, 7)}) evenly over `duration` seconds in real time (frame k at k*dt);
@@ -2213,7 +2241,7 @@ class EditorApp:
                 last = now
                 on_time(k * dt)
 
-    def _play(self):
+    def _play(self, note: str = ""):
         """Preview what the robot will do: start at home, play the timeline in real time (the playhead
         moves on the timeline page), hold the end, and (Return to start ticked) glide back to home like
         the player; then back to the edit pose."""
@@ -2222,7 +2250,7 @@ class EditorApp:
         tl = self.studio.tl
         home = _copy_q(tl.home)
         try:
-            self._say("preview: home")
+            self._say(note + "preview: home")
             self.hands = {s: 1.0 for s in config.SIDES}          # a timeline starts with open hands
             self._animate({s: np.tile(home[s], (2, 1)) for s in config.SIDES}, 1.0)
             arms, hands = tlm.sample(tl)
@@ -2726,7 +2754,8 @@ class WholeBodyPanel:
                 n.remove()
             self._nodes.clear()
             self._place_gizmos()
-            app.robot_frame.wxyz, app.robot_frame.position = (1.0, 0.0, 0.0, 0.0), (0.0, 0.0, 0.0)
+            if not app._robot_view:              # the live robot view keeps its frame (IMU tilt)
+                app.robot_frame.wxyz, app.robot_frame.position = (1.0, 0.0, 0.0, 0.0), (0.0, 0.0, 0.0)
             app._draw_scene()
             app._refresh(move_gizmo=True)
 
