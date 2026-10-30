@@ -668,6 +668,7 @@ def test_whole_body_view_off_keeps_the_live_robot_frame():
                                 _draw_scene=lambda *a: None, _refresh=lambda **k: None)
     pnl.app, pnl.view, pnl._syncing, pnl._nodes, pnl._playing = app, True, False, {}, False
     pnl.view_cb, pnl.gizmos, pnl._dragging = types.SimpleNamespace(value=True), {}, None
+    pnl.marker, pnl._pt_nodes = None, []
     pnl._set_view(False)
     assert not pnl.view and frame.wxyz == (0.9, 0.1, 0.0, 0.0) and hidden.visible
     app._robot_view = False

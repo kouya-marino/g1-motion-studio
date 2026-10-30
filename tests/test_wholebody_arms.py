@@ -105,9 +105,23 @@ class Ctl:
         self.__dict__.update(kw)
 
 
+class FakeTimeline:
+    """Stand-in timeline server: records what the panel publishes (channel -> states / playheads)."""
+
+    def __init__(self):
+        self.states, self.heads = {}, {}
+
+    def publish(self, state, channel="arm"):
+        self.states.setdefault(channel, []).append(state)
+
+    def playhead(self, t, channel="arm"):
+        self.heads.setdefault(channel, []).append(t)
+
+
 def bare_panel(checker):
     """WholeBodyPanel with stand-in controls: only what the arm handlers use."""
-    app = types.SimpleNamespace(lock=threading.RLock(), _robot_view=False, said=[], server=None)
+    app = types.SimpleNamespace(lock=threading.RLock(), _robot_view=False, said=[], server=None,
+                                timeline_server=FakeTimeline())
     app._say = app.said.append
     pnl = editor.WholeBodyPanel.__new__(editor.WholeBodyPanel)
     pnl.app = app

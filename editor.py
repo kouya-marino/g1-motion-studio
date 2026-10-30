@@ -2663,6 +2663,9 @@ class WholeBodyPanel:
                  "-z": (0, 0, -1)}
     OK_COLOR, BAD_COLOR, COM_COLOR = (40, 160, 70), (230, 40, 40), (150, 60, 200)
     NO_SEL = "(none)"
+    TL_CHANNEL = "wb"
+    TL_LANES = ("legs", "left", "right", "hands")  # legs + waist, left arm, right arm, both hands
+    TL_HEIGHT = 170                                # px: toolbar + ruler + 4 lanes
 
     def __init__(self, app: "EditorApp"):
         self.app = app
@@ -2684,6 +2687,8 @@ class WholeBodyPanel:
         self._nodes: Dict[str, object] = {}
         self._labels: Dict[str, str] = {}            # dropdown label -> keyframe id
         self._last: Optional[wbm.FrameCheck] = None
+        # the keyframe timeline: the arm editor's timeline page and server, channel "wb"
+        app.timeline_server.add_channel(self.TL_CHANNEL, self._on_timeline_edit)
 
     # ── layout ──
     def build(self, g) -> None:
@@ -2751,6 +2756,7 @@ class WholeBodyPanel:
             self.pt_kf = g.add_button("Points → keyframes", hint="One keyframe per point, in order, at the end of the "
                                                                 "list: this pose with the hand at the point")
         with g.add_folder("Keyframes"):
+            self.tl_html = g.add_html(self.app.timeline_server.iframe_html(self.TL_HEIGHT, mode=self.TL_CHANNEL))
             self.list_md = g.add_markdown("")
             self.kf_pick = g.add_dropdown("Selected", [self.NO_SEL],
                                           hint="Selecting a keyframe puts its pose into the controls above")
@@ -3187,7 +3193,11 @@ class WholeBodyPanel:
         return kf
 
     def _on_pick(self) -> None:
-        self.sel = self._labels.get(self.kf_pick.value)
+        self._select(self._labels.get(self.kf_pick.value))
+
+    def _select(self, kf_id: Optional[str]) -> None:
+        """The keyframe becomes the selected one; its pose, name and duration go into the controls."""
+        self.sel = kf_id
         kf = self._sel_kf()
         if kf is not None:
             self._syncing = True
@@ -3269,6 +3279,69 @@ class WholeBodyPanel:
             self._syncing = False
         self._points_list()
         self._readout()
+        self._publish()
+
+    # ── timeline (the arm editor's page, channel "wb") ──
+    @staticmethod
+    def _parts(p: wbm.Pose) -> Dict[str, np.ndarray]:
+        """The pose split by timeline lane."""
+        return {"legs": np.concatenate([p.legs["left"], p.legs["right"], p.waist]), "left": p.arms["left"],
+                "right": p.arms["right"], "hands": p.hand_vector()}
+
+    def _tl_state(self) -> dict:
+        """Every keyframe a block in each lane, one after the other (start = end of the previous one);
+        `hold`: that part does not change from the previous keyframe (the first: from standing)."""
+        lanes: Dict[str, list] = {k: [] for k in self.TL_LANES}
+        prev, t = self._parts(wbm.Pose.standing()), 0.0
+        for i, kf in enumerate(self.wb.keyframes):
+            cur = self._parts(kf.pose)
+            for k in self.TL_LANES:
+                lanes[k].append({"id": kf.id, "name": kf.name, "index": i, "start": round(t, 6),
+                                 "duration": float(kf.duration), "hold": bool(np.allclose(cur[k], prev[k], atol=1e-4))})
+            prev, t = cur, t + float(kf.duration)
+        return {"total": round(t, 6), "selected": self.sel, "grid": config.TIMELINE_GRID,
+                "min": config.WB_MIN_DURATION, "lanes": lanes}
+
+    def _publish(self) -> None:
+        self.app.timeline_server.publish(self._tl_state(), channel=self.TL_CHANNEL)
+
+    def _on_timeline_edit(self, body: dict) -> None:
+        """A request from the keyframe timeline (worker thread): select, set_duration, move (to a position),
+        delete, undo, redo. Applied and checked like the panel's buttons; the state is published afterwards
+        either way, so a refused drag snaps back on the page."""
+        with self.app.lock:
+            try:
+                if self._playing:
+                    raise StepError("whole-body preview is playing (Stop preview)")
+                op = body.get("op")
+                if op in ("undo", "redo"):
+                    self._on_edit(op.capitalize())
+                    return
+                kf = self.wb.find(str(body.get("id")))
+                if op == "select":
+                    self._select(kf.id)
+                elif op == "set_duration":
+                    self.wb.update(kf.id, duration=float(body["duration"]))
+                    self.sel = kf.id
+                    self._say(f"'{kf.name}': {self.wb.find(kf.id).duration:.1f} s; the sequence is "
+                              f"{self.wb.total_time():.1f} s")
+                elif op == "move":
+                    self.wb.move_to(kf.id, int(body["index"]))
+                    self.sel = kf.id
+                    self._say(f"moved '{kf.name}' to position {self.wb.index(kf.id) + 1}")
+                elif op == "delete":
+                    self.sel = kf.id
+                    self._on_order("Delete")
+                else:
+                    raise StepError(f"unknown timeline edit {op!r}")
+            except StepError as e:
+                self._say(str(e))
+            except (KeyError, TypeError, ValueError, ArithmeticError) as e:   # e.g. duration: Infinity
+                self._say(f"bad timeline edit: {e!r}")
+            except Exception as e:                   # never leave the page without a fresh state
+                self._say(f"timeline edit failed: {e!r}")
+            finally:
+                self._changed()
 
     def _readout(self) -> None:
         lines = []
@@ -3372,12 +3445,15 @@ class WholeBodyPanel:
                 elif delay < -0.1 and i < c.n - 1:
                     continue                                 # behind: skip frames, keep the timing
                 p = c.pose(i)
+                if i % 5 == 0 or i == c.n - 1:               # 10 Hz is plenty for the page
+                    self.app.timeline_server.playhead(i / wbm.RATE, channel=self.TL_CHANNEL)
                 fit = self.stance.fit(p.legs)
                 r = self.checker.balance.evaluate_tilted(p.arms, p.legs, p.waist, rpy=fit.rpy[:2], hands=p.hands)
                 self._draw(p, wbm.FrameCheck(float(r["margin"]), fit.height, None, fit, r))
             self._say("whole-body preview stopped" if self._stop.is_set() else "whole-body preview done")
         finally:
             self._playing = False
+            self.app.timeline_server.playhead(None, channel=self.TL_CHANNEL)
             with self.app.lock:
                 self._show_pose()
 
