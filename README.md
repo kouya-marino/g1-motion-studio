@@ -12,6 +12,20 @@ You edit in a browser; the robot replays exactly what the preview showed.
 Sequences are JSON files in `sequences/` (dense joint trajectories, radians, pelvis frame). Whole-body designs
 (legs, waist, arms) are simulation only, in `wholebody/`, and can never be played.
 
+## Branches: which setup is this?
+| Branch | Where the editor runs | Link to the robot |
+|---|---|---|
+| **`develop-g1`** (this one) | **on G1** (the Jetson); you open it in a browser over Wi-Fi | `player.py` on G1, DDS over **eth0** |
+| `develop-g1-pc` | **on your PC / laptop** (Ubuntu, macOS, Windows via WSL) | `g1_agent.py` on G1, the PC talks to it over **Wi-Fi**; `player.py` still runs on G1 |
+
+On this branch everything lives and runs on G1: no agent, no PC setup. For the PC setup check out
+`develop-g1-pc` and read its README.
+
+Code shared by both setups (editor, sequences, collision, player, whole body, …) is changed on
+**`develop-g1` first**, then merged into `develop-g1-pc` (`git checkout develop-g1-pc && git merge
+--no-ff develop-g1`); PC/agent-only changes go to `develop-g1-pc` only. The repo has no remote: G1 and
+the PC are kept in step by copying the folder (with `.git`) or a remote added later.
+
 ## Setup (already done on G1)
 Everything runs in the g1_stack environment: `source ~/Workspace/prashant/g1_stack/env.sh`.
 Pinocchio 3.7 and coal come with the stack; the editor adds `viser==1.1.1` and `yourdfpy==0.0.60`
