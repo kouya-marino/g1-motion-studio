@@ -152,6 +152,7 @@ TRACKING_ERR_TIME = 0.3                # s the error may last before abort
 LOWSTATE_TIMEOUT = 0.2                 # s without rt/lowstate during playback -> abort
 LOWSTATE_FIRST_TIMEOUT = 5.0           # s to wait for the first rt/lowstate
 SPEED_MIN, SPEED_MAX = 0.25, 1.0       # allowed --speed range
+JOINT_LIMIT_TOL = 0.01                 # rad, a sample may lie this far outside the URDF joint limits (rounding)
 # Control loop timing (player.py). A tick later than LOOP_LATE_SHIFT_S does not catch up with a burst of
 # commands: the trajectory pauses (its schedule shifts by the lateness) and continues from the last command.
 # Later than LOOP_LATE_ABORT_S (the arm was left without a fresh command that long): abort and release.

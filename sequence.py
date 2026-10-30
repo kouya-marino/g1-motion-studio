@@ -7,6 +7,7 @@ e.g. the table; scene.py). Files without them still load. A file with a `kind` (
 wholebody/*.json has kind "wholebody") is refused: those are never played.
 """
 import datetime
+import functools
 import json
 import math
 import os
@@ -194,8 +195,34 @@ def step_arrays(step: dict) -> Dict[str, np.ndarray]:
     return {s: np.asarray(step["traj"][s], dtype=float) for s in config.SIDES}
 
 
+@functools.lru_cache(maxsize=1)
+def arm_limits() -> Dict[str, tuple]:
+    """{side: (lower (7,), upper (7,))} joint limits from the URDF (G1Arms' lower/upper), loaded once."""
+    import g1_core as gc
+    arms = gc.G1Arms()
+    return {s: (arms[s].lower.copy(), arms[s].upper.copy()) for s in config.SIDES}
+
+
+def limit_problems(seq: dict, tol: float = config.JOINT_LIMIT_TOL) -> List[str]:
+    """Samples outside the URDF joint limits (more than `tol` rad), one line per step, arm and joint."""
+    limits = arm_limits()
+    problems = []
+    for i, st in enumerate(seq["steps"], start=1):
+        arrs = step_arrays(st)
+        for s in config.SIDES:
+            lo, hi = limits[s]
+            bad = (arrs[s] < lo - tol) | (arrs[s] > hi + tol)
+            for j in np.flatnonzero(bad.any(axis=0)):
+                k = int(np.flatnonzero(bad[:, j])[0])
+                problems.append(
+                    f"step {i} ({st['name']}): {s} {config.ARM_JOINT_SUFFIXES[j]} at "
+                    f"{np.degrees(arrs[s][k, j]):.1f} deg (sample {k}) is outside its joint limits "
+                    f"[{np.degrees(lo[j]):.1f}, {np.degrees(hi[j]):.1f}] deg")
+    return problems
+
+
 def safety_problems(seq: dict, checker=None, max_speed: float = config.MAX_JOINT_SPEED) -> List[str]:
-    """Speed (and, with a CollisionChecker, self-collision and the sequence's own scene, e.g. its table)
+    """Joint limits (URDF), speed (and, with a CollisionChecker, self-collision and the sequence's own scene, e.g. its table)
     problems of every step, in plain words. The checker's scene is restored afterwards."""
     from g1_core import max_speed as peak
     if checker is not None:
@@ -209,7 +236,7 @@ def safety_problems(seq: dict, checker=None, max_speed: float = config.MAX_JOINT
 
 
 def _step_problems(seq, checker, max_speed, peak) -> List[str]:
-    problems = []
+    problems = limit_problems(seq)
     for i, st in enumerate(seq["steps"], start=1):
         arrs = step_arrays(st)
         v = max(peak(arrs[s], st["duration"]) for s in config.SIDES)
