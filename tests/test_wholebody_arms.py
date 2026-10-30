@@ -116,6 +116,7 @@ def bare_panel(checker):
     pnl.pose = squat(checker)
     pnl.sel, pnl.view, pnl._syncing, pnl._playing, pnl._dragging = None, True, False, False, None
     pnl._last, pnl._labels = None, {}
+    pnl.marker, pnl.pt_sel, pnl._pt_nodes = None, None, []
     pnl.drawn = []
     pnl._draw = lambda pose, chk: pnl.drawn.append(pose.copy())
     pnl._readout = lambda: None

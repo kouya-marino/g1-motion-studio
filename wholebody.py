@@ -143,6 +143,38 @@ class Keyframe:
         return {"name": self.name, "duration": round(float(self.duration), 4), **self.pose.to_json()}
 
 
+@dataclass
+class Point:
+    """A named hand point in the floor frame (x forward, y left, z up from the floor), m."""
+    name: str
+    xyz: np.ndarray
+
+    def copy(self) -> "Point":
+        return Point(self.name, np.array(self.xyz, dtype=float))
+
+    def to_json(self) -> dict:
+        return {"name": self.name, "xyz": [round(float(v), DECIMALS) for v in self.xyz]}
+
+
+POINT_NAME = re.compile(r"^[A-Za-z0-9_\-]{1,32}$")
+POINT_RANGE = ((-1.5, 1.5), (-1.5, 1.5), (0.0, 2.0))      # m, floor frame: a sanity bound for typed / loaded points
+
+
+def point_xyz(xyz, where: str = "point") -> np.ndarray:
+    """A floor-frame point as 3 finite numbers inside POINT_RANGE (z: on or above the floor)."""
+    try:
+        v = np.array([float(x) for x in xyz], dtype=float)
+    except (TypeError, ValueError):
+        raise WholeBodyError(f"{where}: x, y, z must be numbers")
+    if v.shape != (3,) or not np.all(np.isfinite(v)):
+        raise WholeBodyError(f"{where}: x, y, z must be 3 finite numbers")
+    for a, (lo, hi), x in zip("xyz", POINT_RANGE, v):
+        if not lo <= x <= hi:
+            raise WholeBodyError(f"{where}: {a} = {x:+.2f} m is outside {lo:+.1f} .. {hi:+.1f} m"
+                                 + (" (z is up from the floor)" if a == "z" else ""))
+    return v
+
+
 def snap_duration(t: float) -> float:
     """Onto the TIMELINE_GRID (0.1 s); refused below WB_MIN_DURATION or above WB_MAX_DURATION."""
     try:
@@ -443,6 +475,7 @@ class WholeBodyStudio:
         self.hand_ik = HandIK(self.checker)
         self.scene = scene if scene is not None else scn.Scene()
         self.keyframes: List[Keyframe] = []
+        self.points: List[Point] = []                # hand points (floor frame), saved with the file
         self.compiled: Compiled = self.checker.compile([], self.scene)
         self.problem: Optional[str] = None
         self.source: Optional[str] = None
@@ -565,6 +598,91 @@ class WholeBodyStudio:
         if self.keyframes:
             self._apply([])
 
+    def move_to(self, kf_id: str, index: int) -> None:
+        """The keyframe to position `index` (0 = first) in the list (the timeline's drag)."""
+        i = self.index(kf_id)
+        j = int(index)
+        if not 0 <= j < len(self.keyframes):
+            raise WholeBodyError(f"position {j + 1} is outside 1 .. {len(self.keyframes)}")
+        if i == j:
+            return
+        new = self._copy()
+        new.insert(j, new.pop(i))
+        self._apply(new)
+
+    # ── hand points (not on the keyframe undo stack) ──
+    def point_index(self, name: str) -> int:
+        for i, p in enumerate(self.points):
+            if p.name == name:
+                return i
+        raise WholeBodyError(f"no point '{name}'")
+
+    def point(self, name: str) -> Point:
+        return self.points[self.point_index(name)]
+
+    def next_point_name(self) -> str:
+        used = {p.name for p in self.points}
+        n = 1
+        while f"point{n}" in used:
+            n += 1
+        return f"point{n}"
+
+    def add_point(self, xyz, name: Optional[str] = None) -> Point:
+        """A new point at the end of the list (name: point1, point2, ... when empty)."""
+        name = (name or "").strip() or self.next_point_name()
+        self._check_point_name(name)
+        p = Point(name, point_xyz(xyz, name))
+        self.points.append(p)
+        return p
+
+    def _check_point_name(self, name: str, own: Optional[str] = None) -> None:
+        if not POINT_NAME.match(name):
+            raise WholeBodyError("point name: letters, digits, - and _ only (at most 32)")
+        if name != own and any(p.name == name for p in self.points):
+            raise WholeBodyError(f"there is a point '{name}' already")
+
+    def rename_point(self, name: str, new: str) -> None:
+        p = self.point(name)
+        new = (new or "").strip()
+        self._check_point_name(new, own=name)
+        p.name = new
+
+    def set_point(self, name: str, xyz) -> None:
+        self.point(name).xyz = point_xyz(xyz, name)
+
+    def delete_point(self, name: str) -> None:
+        self.points.pop(self.point_index(name))
+
+    def move_point(self, name: str, delta: int) -> None:
+        i = self.point_index(name)
+        j = i + int(delta)
+        if not 0 <= j < len(self.points):
+            raise WholeBodyError("already first" if j < 0 else "already last")
+        self.points.insert(j, self.points.pop(i))
+
+    def go_to_point(self, pose: Pose, side: str, name: str) -> Pose:
+        """`pose` with the hand of `side` at the point (IK, legs/waist kept, hand orientation kept);
+        refused if out of reach or the pose fails a check."""
+        p = self.point(name)
+        return self.hand_ik.to_point(pose, side, p.xyz, self.scene, name=f"'{p.name}'")
+
+    def points_to_keyframes(self, pose: Pose, side: str, duration: float) -> List[Keyframe]:
+        """One keyframe per point, in order, at the end of the list: `pose` (legs, waist, other arm, hands)
+        with the hand of `side` at the point, its orientation the one of `pose`; each solve warm-started
+        from the previous point. All or nothing: a point out of reach, a pose or a move failing a check
+        refuses the lot (the reason names the point)."""
+        if not self.points:
+            raise WholeBodyError("no points yet: add one first")
+        dur = snap_duration(duration)
+        rot = self.hand_ik.hand(pose, side).rotation
+        prev, kfs = pose, []
+        for pt in self.points:
+            target = pin.SE3(rot, pt.xyz)
+            prev = self.hand_ik.reach(prev, side, target, self.scene, what=f"'{pt.name}'")
+            kfs.append(Keyframe(pt.name, dur, prev.copy()))
+        self._apply(self._copy() + kfs)
+        return kfs
+
     # ── file ──
     def to_json(self) -> dict:
         if not self.keyframes:
@@ -576,7 +694,8 @@ class WholeBodyStudio:
                 "created": datetime.datetime.now().isoformat(timespec="seconds"),
                 "keyframes": [k.to_json() for k in self.keyframes],
                 "traj": {"joints": list(JOINTS), "q": [[round(float(v), DECIMALS) for v in row] for row in c.q]},
-                "scene": self.scene.to_json(), "checks": c.summary()}
+                "scene": self.scene.to_json(), "checks": c.summary(),
+                "points": [p.to_json() for p in self.points]}
 
     @staticmethod
     def path(name: str) -> str:
@@ -645,6 +764,26 @@ class WholeBodyStudio:
             raise WholeBodyError(str(e))
         return out, sc
 
+    @staticmethod
+    def validate_points(d) -> List[Point]:
+        """The file's hand points; a file without `points` (older files) has none."""
+        raw = d.get("points", [])
+        if not isinstance(raw, list):
+            raise WholeBodyError("points must be a list")
+        out, seen = [], set()
+        for i, e in enumerate(raw):
+            where = f"points[{i}]"
+            if not isinstance(e, dict) or not isinstance(e.get("name"), str) or not POINT_NAME.match(e["name"]):
+                raise WholeBodyError(f"{where}: needs a name (letters, digits, - and _)")
+            if e["name"] in seen:
+                raise WholeBodyError(f"{where}: '{e['name']}' twice")
+            seen.add(e["name"])
+            xyz = e.get("xyz")
+            if not isinstance(xyz, list) or any(isinstance(v, bool) or not isinstance(v, (int, float)) for v in xyz):
+                raise WholeBodyError(f"{where}.xyz: expected 3 numbers")
+            out.append(Point(e["name"], point_xyz(xyz, where)))
+        return out
+
     def load(self, name: str) -> Optional[str]:
         """Open wholebody/<name>.json (undoable). Returns a warning, else None: the file fails today's checks
         (kept in `problem`, saving refused), or its stored traj differs from the recompiled one. The file's
@@ -657,6 +796,7 @@ class WholeBodyStudio:
         except json.JSONDecodeError as e:
             raise WholeBodyError(f"{name}.json is not valid JSON ({e})")
         kfs, sc = self.validate(d)
+        self.points = self.validate_points(d)
         self._undo.append(self._copy())
         del self._undo[:-config.UNDO_DEPTH]
         self._redo.clear()
