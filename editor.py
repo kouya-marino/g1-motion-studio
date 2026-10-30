@@ -18,9 +18,6 @@ import json
 import math
 import os
 import re
-import signal
-import subprocess
-import sys
 import threading
 import time
 from typing import Dict, List, Optional, Tuple
@@ -39,6 +36,7 @@ import scene as scn
 import sequence as sq
 import timeline as tlm
 import wholebody as wbm
+from robot_runner import PLAYER, RUN_PREFIX, LocalRunner, RemoteRunner, make_runner  # noqa: F401
 from timeline import StepError
 from timeline_web import TimelineServer
 
@@ -707,154 +705,10 @@ class Studio:
         return warning
 
 
-# ── Robot: player.py as a separate process ───────────────────────────────────────────────────────
+# ── Robot: player.py as a separate process (here, or on G1 through g1_agent.py) ────────────────
+# robot_runner.py: LocalRunner (the default) and RemoteRunner (MOTION_STUDIO_ROBOT=remote).
+RobotRunner = LocalRunner        # the local backend under its old name
 
-# One new file per dry run in config.SEQUENCE_DIR (dot: not loadable by name), never rewritten: Play runs
-# exactly the file the dry run checked, and the player verifies its sha256 (--expect-sha256).
-RUN_PREFIX = ".robot_run_"
-PLAYER = os.path.join(config.HERE, "player.py")
-
-
-class RobotRunner:
-    """Runs player.py in its own process (the editor itself never talks to the motors).
-
-    stop() sends SIGINT: the player then releases the arms over RELEASE_RAMP_S, exactly as Ctrl+C.
-    A run starts with --yes (the GUI asked for a typed PLAY) and only after a dry run of the very same
-    file and options succeeded (`dry_ok_for`)."""
-
-    def __init__(self, on_line, player: str = PLAYER, on_state=None):
-        self.on_line, self.player, self.on_state = on_line, player, on_state
-        self.proc: Optional[subprocess.Popen] = None
-        self.mode: Optional[str] = None          # "monitor", "dry", "play", "pose"
-        self.dry_ok_for: Optional[str] = None
-        # GUI callbacks run on viser's thread pool and the pump threads restart the live view: without
-        # this lock two spawns could interleave and orphan a robot run that stop() then cannot reach.
-        self._lock = threading.RLock()
-
-    @property
-    def busy(self) -> bool:
-        return self.proc is not None and self.proc.poll() is None
-
-    def _spawn(self, args: List[str], on_done=None, mode: str = "") -> None:
-        with self._lock:
-            if self.busy and self.mode == "monitor":
-                self.mode = mode                  # set first: the monitor's end callback sees the new run
-                self._kill(self.proc)             # the live view gives way to real work
-            if self.busy:
-                raise StepError("the player is already running")
-            self.mode = mode
-            self.proc = subprocess.Popen([sys.executable, "-u", self.player] + args, cwd=config.HERE,
-                                         stdout=subprocess.PIPE, stderr=subprocess.STDOUT, text=True,
-                                         start_new_session=True)    # Ctrl+C in the editor's terminal
-                                                                    # does not reach it; stop() does
-            proc = self.proc
-
-        def call(fn, *a):
-            # Never let a callback kill this thread: an undrained pipe would block the player's
-            # prints inside its control loop (and its release) mid-motion.
-            try:
-                fn(*a)
-            except Exception as e:
-                print(f"robot runner: callback failed: {e!r}", file=sys.stderr)
-
-        # STATE lines: the pump only keeps the newest (1 slot); a separate thread draws it. Drawing never
-        # holds up reading the pipe, and when drawing is slow the older poses are skipped, not queued.
-        latest = {"line": None, "end": False}
-        cv = threading.Condition()
-
-        def draw():
-            while True:
-                with cv:
-                    while latest["line"] is None and not latest["end"]:
-                        cv.wait()
-                    line, latest["line"] = latest["line"], None
-                if line is None:
-                    return
-                call(lambda: self.on_state(json.loads(line)))
-
-        def pump():
-            out = []
-            try:
-                for line in proc.stdout:
-                    line = line.rstrip()
-                    if line.startswith("STATE "):
-                        if self.on_state:
-                            with cv:
-                                latest["line"] = line[6:]
-                                cv.notify()
-                        continue
-                    if line and "UserWarning" not in line and not line.startswith("  self.geom"):
-                        out.append(line)
-                        call(self.on_line, line)
-            finally:
-                with cv:
-                    latest["end"] = True
-                    cv.notify()
-            code = proc.wait()
-            if on_done:
-                call(on_done, code, out)
-        if self.on_state:
-            threading.Thread(target=draw, daemon=True).start()
-        threading.Thread(target=pump, daemon=True).start()
-
-    def dry_run(self, sig: str, args: List[str], on_done) -> None:
-        self.dry_ok_for = None
-
-        def done(code, out):
-            if code == 0 and any("dry run: nothing sent" in l for l in out):
-                self.dry_ok_for = sig
-            on_done(code, out)
-        self._spawn(args + ["--dry-run"], done, "dry")
-
-    def play(self, sig: str, args: List[str], on_done) -> None:
-        if self.dry_ok_for != sig:
-            raise StepError("run the dry run first (the sequence or options changed since)")
-        self.dry_ok_for = None              # every real run needs a fresh dry run
-        self._spawn(args + ["--yes", "--stream-state"], lambda code, out: on_done(code, out), "play")
-
-    def read_pose(self, iface: str, on_done) -> None:
-        def done(code, out):
-            pose = None
-            for l in out:
-                if l.startswith("POSE "):
-                    pose = json.loads(l[5:])
-            on_done(pose, out)
-        self._spawn(["--read-pose", "--iface", iface], done, "pose")
-
-    def monitor(self, iface: str, on_done=None) -> None:
-        """Read-only live view: the measured pose ~30 Hz (STATE lines) until stop_monitor()."""
-        self._spawn(["--monitor", "--iface", iface], on_done, "monitor")
-
-    def stop_monitor(self) -> None:
-        with self._lock:
-            if self.busy and self.mode == "monitor":
-                self._kill(self.proc)
-
-    @staticmethod
-    def _signal(proc, sig) -> bool:
-        """Signal the process group; False if it is already gone (reaped by its pump thread)."""
-        try:
-            os.killpg(proc.pid, sig)
-            return True
-        except ProcessLookupError:
-            return False
-
-    @classmethod
-    def _kill(cls, proc, timeout: float = 3.0) -> None:
-        """End a READ-ONLY process (monitor): SIGINT, then SIGKILL. Never used for a robot run."""
-        if not cls._signal(proc, signal.SIGINT):
-            return
-        try:
-            proc.wait(timeout=timeout)
-        except subprocess.TimeoutExpired:
-            cls._signal(proc, signal.SIGKILL)
-            proc.wait()
-
-    def stop(self) -> bool:
-        with self._lock:
-            if self.busy and self.mode != "monitor":
-                return self._signal(self.proc, signal.SIGINT)
-            return False
 
 
 # ── GUI ──────────────────────────────────────────────────────────────────────────────────────────
@@ -942,7 +796,8 @@ class EditorApp:
         self._edit = None                        # id of the block whose end point is being dragged
         self._edit_gizmo = None
         self._seq_nodes = []
-        self.runner = RobotRunner(self._robot_line, on_state=self._show_robot)
+        # local (player.py here) or remote (g1_agent.py on G1): MOTION_STUDIO_ROBOT
+        self.runner = make_runner(self._robot_line, on_state=self._show_robot, on_status=self._on_runner_status)
         # _show_robot runs on the runner's pump thread: own pinocchio Data, so it never races the
         # IK/FK of GUI callbacks that use arm.data
         self._view_data = {s: self.studio.arms[s].model.createData() for s in config.SIDES}
@@ -1140,6 +995,7 @@ class EditorApp:
         # ── Robot: play it on G1 ──
         with tabs.add_tab("Robot"):
             self.hottest_html = g.add_html(mt.hottest_html(None))
+            self.backend_md = g.add_markdown(self.runner.status_text())
             g.add_markdown("Stop **g1-armserver** first. Dry run, then Play; **STOP** (top) releases the arms.")
             self.speed = g.add_slider("Speed", config.SPEED_MIN, config.SPEED_MAX, 0.05, config.SPEED_MIN)
             self.ret = g.add_checkbox("Return to start", True)
@@ -1158,7 +1014,9 @@ class EditorApp:
             with g.add_folder("Live joints", expand_by_default=False):
                 self.joints_md = g.add_markdown(self.JOINTS_IDLE)
             with g.add_folder("Settings", expand_by_default=False):
-                self.iface = g.add_text("DDS interface", "eth0")
+                self.iface = g.add_text("DDS interface", "eth0",
+                                        disabled=self.runner.kind == "remote",
+                                        hint="remote: the agent's --iface on G1 is used")
                 self.use_hands = g.add_checkbox("Use hands", False)
                 self.pelvis_h = g.add_number(
                     "Pelvis above floor (cm)", config.PELVIS_HEIGHT * 100,
@@ -2439,6 +2297,12 @@ class EditorApp:
         if self.runner.mode != "play":
             self._set_robot_view(False)
 
+    def _on_runner_status(self, text: str):
+        """Remote backend: the connection and G1's state changed (called from the runner's threads)."""
+        md = getattr(self, "backend_md", None)
+        if md is not None and md.content != text:
+            md.content = text
+
     def _robot_line(self, line: str):
         self.robot_log = (self.robot_log + [line])[-12:]
         self.robot_md.content = "```\n" + "\n".join(self.robot_log) + "\n```"
@@ -2567,6 +2431,7 @@ class EditorApp:
                     self.runner.play(self._run_signature(), self._run_args(), lambda code, out: self._after_run(code))
                     self._say("playing on the robot: STOP releases the arms")
                 except StepError as e:
+                    self._set_robot_view(False)  # refused (e.g. by the G1 agent): back to the edit pose
                     self._say(str(e))
 
             @cancel.on_click
@@ -2635,13 +2500,16 @@ class EditorApp:
             self._say(str(e))
 
     def run(self):
-        print(f"editor on http://{config.EDITOR_HOST}:{config.EDITOR_PORT}  (Ctrl+C to stop)")
+        print(f"editor on http://{config.EDITOR_HOST}:{config.EDITOR_PORT}  (Ctrl+C to stop); "
+              f"robot backend: {self.runner.kind}"
+              + (f" ({self.runner.url})" if self.runner.kind == "remote" else ""))
         try:
             while True:
                 time.sleep(1.0)
         finally:
             if self.runner.stop():          # nobody can watch a run once the editor is gone
                 print("editor exiting: stopped the robot run (arms released smoothly)")
+            self.runner.close()
             self.timeline_server.stop()
 
 

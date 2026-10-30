@@ -1,9 +1,14 @@
 """Stand-in for player.py in editor tests: prints like the player, releases on SIGINT."""
+import json
+import os
 import signal
 import sys
 import time
 
 args = sys.argv[1:]
+if os.environ.get("FAKE_PLAYER_ARGS"):          # tests: which command lines were run
+    with open(os.environ["FAKE_PLAYER_ARGS"], "a") as f:
+        f.write(json.dumps(args) + "\n")
 if "--read-pose" in args:
     print('POSE {"left": [0.1, 0.2, 0, 1.0, 0, 0, 0], "right": [0.1, -0.2, 0, 1.0, 0, 0, 0]}')
     sys.exit(0)
