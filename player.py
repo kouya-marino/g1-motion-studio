@@ -20,6 +20,7 @@ During a run stdout is written by a background thread (OutputWriter), so a slow 
 import argparse
 import collections
 import fcntl
+import hashlib
 import json
 import os
 import signal
@@ -449,6 +450,27 @@ def transition_problems(seq: dict, q_meas, checker, back: bool = True):
     return problems
 
 
+def load_sequence(path: str, expect_sha256: Optional[str] = None) -> dict:
+    """Read the file ONCE; with expect_sha256 (the editor's confirmed run file) refuse unless its bytes have
+    exactly that sha256, then validate those same bytes. Raises sq.SequenceError."""
+    if expect_sha256 is None:
+        return sq.validate_sequence(path)
+    try:
+        with open(path, "rb") as f:
+            data = f.read()
+    except OSError as e:
+        raise sq.SequenceError(f"cannot read {path} ({e.strerror or e})")
+    got = hashlib.sha256(data).hexdigest()
+    if got != expect_sha256.strip().lower():
+        raise sq.SequenceError(f"refusing to play: {os.path.basename(path)} is not the confirmed sequence "
+                               f"(sha256 {got[:12]}..., expected {expect_sha256.strip()[:12]}...)")
+    try:
+        seq = json.loads(data)
+    except ValueError as e:
+        raise sq.SequenceError(f"{os.path.basename(path)} is not valid JSON ({e})")
+    return sq.validate_sequence(seq)
+
+
 def preflight(seq: dict, checker) -> None:
     problems = sq.safety_problems(seq, checker)
     if problems:
@@ -495,6 +517,8 @@ def _main(argv, held: list) -> int:
                     help=f"hold the end pose up to S s (max {config.HOLD_AT_END_MAX_S:.0f}) instead of returning; "
                          "Ctrl+C releases")
     ap.add_argument("--dry-run", action="store_true", help="checks and summary only; nothing is sent")
+    ap.add_argument("--expect-sha256", metavar="HEX",
+                    help="refuse unless the file's sha256 is HEX (the editor passes the confirmed run file's)")
     ap.add_argument("--speed", type=float, default=1.0, help=f"{config.SPEED_MIN} .. {config.SPEED_MAX}")
     ap.add_argument("--force-start", action="store_true",
                     help=f"allow a start offset above {config.MAX_START_OFFSET_DEG} deg")
@@ -534,7 +558,7 @@ def _main(argv, held: list) -> int:
         print(f"--speed must be between {config.SPEED_MIN} and {config.SPEED_MAX}")
         return 2
     try:
-        seq = sq.validate_sequence(args.file)
+        seq = load_sequence(args.file, args.expect_sha256)     # before anything moves
         checker = collision.CollisionChecker()
         checker.set_scene(scene.from_sequence(seq))    # its table: also for the moves to/from the start
         preflight(seq, checker)

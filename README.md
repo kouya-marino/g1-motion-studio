@@ -207,7 +207,8 @@ The editor can start `player.py` for you; the player still does every check and 
    which brings them to the default pose; STOP does the same.
 5. **Dry run** — the log shows measured vs first-sample angles and the start offset. **Play on robot** is
    enabled only after a successful dry run of exactly this sequence and these options; any change needs a new
-   dry run, and so does every real run.
+   dry run, and so does every real run. Each dry run writes its own `sequences/.robot_run_*.json` and Play
+   runs exactly that file (the player checks its sha256); a dry run or Play is refused while the player runs.
 6. **Play on robot** → type **PLAY** in the dialog → Start.
 **Live robot view** (read-only, also while the arm server runs) shows the whole robot at 30 Hz: arms, waist,
    legs and the pelvis tilt from the IMU (feet kept on the floor; walking and turning are not shown).
@@ -263,11 +264,14 @@ from; null if never saved) and `exported` (time). It is written to a temporary f
 - Run the player **inside tmux** (a Wi-Fi drop must not kill it mid-motion); keep the **Unitree remote in
   hand**; **1 m clear** around the arms.
 - Order: preview in the editor → `--sim` (when available) → real robot at `--speed 0.25` → full speed.
-- Only one writer on `rt/arm_sdk`: the player refuses while `g1-armserver` runs. Do not start dances or
-  arm actions from the WebApp while the player runs.
+- Only one writer on `rt/arm_sdk`: the player refuses while `g1-armserver` runs, and a second player refuses
+  while one runs (flock on `/tmp/g1_arm_sdk.lock`, `config.ARM_SDK_LOCK`; dry runs take no lock). Do not
+  start dances or arm actions from the WebApp while the player runs.
+- Every step's joint angles must be inside the URDF limits (0.01 rad tolerance) or the player refuses.
 - The player ramps arm control in over 5 s from the measured pose and **always** releases over 3 s
   (end, Ctrl+C, SIGTERM, error). It aborts if `rt/lowstate` stops for 0.2 s or an arm lags its command by
-  0.35 rad for 0.3 s (contact). The legs stay under Unitree's balance controller; waist and legs are never
+  0.35 rad for 0.3 s (contact). A loop tick more than 20 ms late pauses the trajectory (no catch-up burst);
+  more than 0.3 s late aborts (`LOOP_LATE_SHIFT_S`, `LOOP_LATE_ABORT_S`). The legs stay under Unitree's balance controller; waist and legs are never
   commanded.
 
 ## Items to verify on the robot (in this order)
