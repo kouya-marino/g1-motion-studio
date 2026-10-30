@@ -3,3 +3,4 @@ __pycache__/
 .pytest_cache/
 sequences/.robot_run.json
 sequences/.robot_run_*.json
+*.token
