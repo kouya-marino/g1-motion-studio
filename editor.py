@@ -1169,13 +1169,13 @@ class EditorApp:
             with g.add_folder("Info", expand_by_default=False):
                 self.info_md = g.add_markdown(self._info_text())
 
-        self.arm_dd.on_update(lambda _: self._on_arm())
+        self.arm_dd.on_update(lambda ev: self._on_arm(ev))
         self.gizmo.on_update(lambda _: self._on_gizmo())
         self.move_btn.on_click(lambda _: self._on_move_xyz())
         for i, sl in enumerate(self.sliders):
-            sl.on_update(lambda _, i=i: self._on_slider(i))
+            sl.on_update(lambda ev, i=i: self._on_slider(i, ev))
         for s, sl in self.hand_sliders.items():
-            sl.on_update(lambda _, s=s: self._on_hand_slider(s))
+            sl.on_update(lambda ev, s=s: self._on_hand_slider(s, ev))
         self.add_btn.on_click(lambda _: self._guard(self._on_add, None))
         self.pick_btn.on_click(lambda _: self._guard(self._on_pick, None))
         self.plan_btn.on_click(lambda _: self._guard(self._on_plan, None))
@@ -1601,8 +1601,10 @@ class EditorApp:
                 if name in self.urdf_names:
                     q_full[self.urdf_names.index(name)] = v
 
-    def _on_hand_slider(self, s: str) -> None:
+    def _on_hand_slider(self, s: str, ev=None) -> None:
         with self.lock:
+            if ev is not None and ev.client is not None:
+                self._arm_view()                 # a user's change, not _changed() setting the slider
             self.hands[s] = float(self.hand_sliders[s].value)
             if not self._playing:
                 self._refresh()                  # fingers, collision and CoM follow the hand value
@@ -1684,6 +1686,7 @@ class EditorApp:
         if self.studio.tl is not self._seen_tl:
             self._seen_tl = self.studio.tl
             if not self._playing:
+                self._arm_view()                 # the arm pose follows the edit: show it
                 b = self._sel_block()
                 t = b.start + b.duration if b is not None else self.studio.total_time()
                 self.q, self.hands = self.studio.pose_at(t)
@@ -1712,13 +1715,15 @@ class EditorApp:
                 op = body.get("op")
                 b = self.studio.tl.find(str(body.get("id")))
                 if op == "select":
+                    note = self._arm_view()
                     self.sel = b.id
-                    self._say(f"selected '{b.name}' ({b.side}, {self._span(b)})")
+                    self._say(f"{note}selected '{b.name}' ({b.side}, {self._span(b)})")
                 elif op == "set_times":
                     self.studio.set_times(b.id, float(body["start"]), float(body["duration"]))
+                    note = self._arm_view()
                     self.sel = b.id
                     b = self.studio.tl.find(b.id)
-                    self._say(f"'{b.name}' ({b.side}): {self._span(b)}")
+                    self._say(f"{note}'{b.name}' ({b.side}): {self._span(b)}")
                 else:
                     raise StepError(f"unknown timeline edit {op!r}")
             except StepError as e:
@@ -1833,8 +1838,10 @@ class EditorApp:
                         f"/seq/{s}/path", path, thickness=0.004, color=self.PATH_COLOR[s]))
 
     # ── callbacks ──
-    def _on_arm(self):
+    def _on_arm(self, ev=None):
         with self.lock:
+            if ev is None or ev.client is not None:
+                self._arm_view()
             self.side = self.arm_dd.value
             arm = self.studio.arms[self.side]
             self._syncing = True
@@ -1856,10 +1863,12 @@ class EditorApp:
             if not self.studio.cc.check(self.q, hands=self.hands):
                 self._say("ok" if ok else "target not reached (out of reach?)")
 
-    def _on_slider(self, i: int):
+    def _on_slider(self, i: int, ev=None):
         if self._syncing or self._playing:
             return
         with self.lock:
+            if ev is None or ev.client is not None:
+                self._arm_view()
             self.q[self.side][i] = float(self.sliders[i].value)
             self._refresh(move_gizmo=True)
             if not self.studio.cc.check(self.q, hands=self.hands):
@@ -1867,6 +1876,7 @@ class EditorApp:
 
     def _on_move_xyz(self):
         with self.lock:
+            self._arm_view()
             rot = gc.se3_from(self.gizmo.position, self.gizmo.wxyz).rotation
             target = pin.SE3(rot, np.asarray(self.xyz.value, dtype=float))
             q, ok = self.studio.solve_anywhere(self.side, target, self.q[self.side])
@@ -2001,6 +2011,7 @@ class EditorApp:
                 b = self.studio.tl.find(block_id)
             except StepError:
                 return                           # the block is gone (stale click)
+            self._arm_view()
             pose = self.studio.point_pose(block_id)
             self._edit = block_id
             self._edit_gizmo = self.server.scene.add_transform_controls(
@@ -2214,9 +2225,26 @@ class EditorApp:
                 self._say("not deleted")
 
     def _on_play(self):
-        if self._playing or not self.studio.tl.blocks():
+        if self._playing:
             return
-        threading.Thread(target=self._play, daemon=True).start()
+        if not self.studio.tl.blocks():
+            self._say("no blocks to preview")
+            return
+        with self.lock:
+            note = self._arm_view()
+        threading.Thread(target=self._play, args=(note,), daemon=True).start()
+
+    def _arm_view(self) -> str:
+        """The 3D model back to the arm editor (whole-body view off) before an arm-editor action that moves
+        the arm pose (preview, a timeline block, Build-tab edits): with the whole-body view on, the model
+        would not move. Returns a note for the status line ("" if it was off already). The live robot view
+        keeps priority: the model goes on showing the robot until it ends."""
+        if not self.wbp.view:
+            return ""
+        self.wbp._set_view(False)
+        note = "whole-body view off (the 3D model shows the arm editor again)"
+        self._say(note)
+        return note + "; "
 
     def _animate(self, frames, duration: float, on_time=None, hands=None):
         """Show frames ({side: (n, 7)}) evenly over `duration` seconds in real time (frame k at k*dt);
@@ -2239,7 +2267,7 @@ class EditorApp:
                 last = now
                 on_time(k * dt)
 
-    def _play(self):
+    def _play(self, note: str = ""):
         """Preview what the robot will do: start at home, play the timeline in real time (the playhead
         moves on the timeline page), hold the end, and (Return to start ticked) glide back to home like
         the player; then back to the edit pose."""
@@ -2248,7 +2276,7 @@ class EditorApp:
         tl = self.studio.tl
         home = _copy_q(tl.home)
         try:
-            self._say("preview: home")
+            self._say(note + "preview: home")
             self.hands = {s: 1.0 for s in config.SIDES}          # a timeline starts with open hands
             self._animate({s: np.tile(home[s], (2, 1)) for s in config.SIDES}, 1.0)
             arms, hands = tlm.sample(tl)
@@ -2374,6 +2402,8 @@ class EditorApp:
 
     def _set_robot_view(self, on: bool):
         self._robot_view = on
+        self.wbp._place_gizmos()                  # the whole-body hand gizmos and points: not on the real robot
+        self.wbp._draw_points()
         if not on:
             self._motors = None
             self.hottest_html.content = mt.hottest_html(None)
@@ -2627,15 +2657,28 @@ class WholeBodyPanel:
     live robot view always wins. The table is the one of the Build tab, fixed on the floor."""
 
     ARM_SOURCES = ("Home (arm sequence start)", "End of the arm sequence", "Editor arm pose")
+    MARKER_START = (0.35, -0.20, 0.75)            # m, floor frame: in front of the right hand
+    POINT_COLOR, POINT_SEL_COLOR = (255, 170, 0), (255, 230, 0)
+    MOVE_DIRS = {"+x": (1, 0, 0), "-x": (-1, 0, 0), "+y": (0, 1, 0), "-y": (0, -1, 0), "+z": (0, 0, 1),
+                 "-z": (0, 0, -1)}
     OK_COLOR, BAD_COLOR, COM_COLOR = (40, 160, 70), (230, 40, 40), (150, 60, 200)
     NO_SEL = "(none)"
+    TL_CHANNEL = "wb"
+    TL_LANES = ("legs", "left", "right", "hands")  # legs + waist, left arm, right arm, both hands
+    TL_HEIGHT = 170                                # px: toolbar + ruler + 4 lanes
 
     def __init__(self, app: "EditorApp"):
         self.app = app
         self.wb = wbm.WholeBodyStudio(scene=app.studio.scene)
         self.checker = self.wb.checker
         self.stance = self.checker.stance
+        self.hand_ik = self.wb.hand_ik
         self.pose = wbm.Pose.standing()
+        self.gizmos: Dict[str, object] = {}          # side -> transform controls on that hand (whole-body view)
+        self._dragging: Optional[str] = None         # the side whose hand gizmo is being dragged
+        self.pt_sel: Optional[str] = None            # name of the selected point
+        self.marker = None                           # the point marker (transform controls), whole-body view
+        self._pt_nodes: list = []
         self.sel: Optional[str] = None               # id of the selected keyframe
         self.view = False
         self._syncing = False
@@ -2644,6 +2687,8 @@ class WholeBodyPanel:
         self._nodes: Dict[str, object] = {}
         self._labels: Dict[str, str] = {}            # dropdown label -> keyframe id
         self._last: Optional[wbm.FrameCheck] = None
+        # the keyframe timeline: the arm editor's timeline page and server, channel "wb"
+        app.timeline_server.add_channel(self.TL_CHANNEL, self._on_timeline_edit)
 
     # ── layout ──
     def build(self, g) -> None:
@@ -2674,7 +2719,44 @@ class WholeBodyPanel:
             self.arm_src = g.add_dropdown("Arms from", list(self.ARM_SOURCES))
             self.arm_btn = g.add_button("Set arms", hint="Both arms (and their hand values) from the choice above")
             self.hand_sl = {s: g.add_slider(f"{s} hand (1 open, 0 closed)", 0.0, 1.0, 0.05, 1.0) for s in config.SIDES}
+        with g.add_folder("Arms"):
+            g.add_markdown("Floor frame: **x** forward, **y** left, **z** up from the floor. Drag the gizmo on a "
+                           "hand in 3D (whole-body view) to move it; legs and waist stay.")
+            self.arm_sl: Dict[str, list] = {}
+            for s in config.SIDES:
+                lo, hi = self.hand_ik.arms[s].lower, self.hand_ik.arms[s].upper
+                with g.add_folder(f"{s.capitalize()} arm", expand_by_default=False):
+                    self.arm_sl[s] = [g.add_slider(sfx.replace("_", " "), float(lo[i]), float(hi[i]), 0.01,
+                                                   float(self.pose.arms[s][i]))
+                                      for i, sfx in enumerate(config.ARM_JOINT_SUFFIXES)]
+            self.mv_side = g.add_dropdown("Move hand", list(config.SIDES), initial_value="right")
+            self.mv_step = g.add_number("Step (cm)", 2.0, min=0.1, max=20.0, step=0.1)
+            self.mv_btns = g.add_button_group("Move", list(self.MOVE_DIRS))
+            self.hands_md = g.add_markdown("")
+        with g.add_folder("Points"):
+            g.add_markdown("Hand points in the floor frame (x forward, y left, z up from the floor). Drag the "
+                           "marker (whole-body view) or type x, y, z, then Add point.")
+            self.pt_side = g.add_dropdown("Hand", list(config.SIDES), initial_value="right",
+                                          hint="The hand that Go to point / Points → keyframes moves")
+            self.pt_xyz = g.add_vector3("Marker xyz (m)", tuple(self.MARKER_START), step=0.01,
+                                        hint="Floor frame; follows the 3D marker, typing moves it")
+            self.pt_name = g.add_text("New point name", "", hint="Empty: point1, point2, ...")
+            self.pt_add = g.add_button("Add point", hint="A point at the marker, at the end of the list")
+            self.pt_hand = g.add_button("Marker to hand", hint="The marker onto the chosen hand")
+            self.pt_md = g.add_markdown("")
+            self.pt_pick = g.add_dropdown("Selected point", [self.NO_SEL],
+                                          hint="Selecting a point puts the marker on it")
+            self.pt_rename = g.add_text("Rename to", "")
+            self.pt_rename_btn = g.add_button("Rename")
+            self.pt_order = g.add_button_group("Point", ["Up", "Down", "Delete"])
+            self.pt_go = g.add_button("Go to point", hint="The chosen hand to the selected point (IK in the current "
+                                                          "pose, hand orientation kept); then Add keyframe")
+            self.pt_dur = g.add_number("Duration per point (s)", 2.0, min=config.WB_MIN_DURATION,
+                                       max=config.WB_MAX_DURATION, step=0.1)
+            self.pt_kf = g.add_button("Points → keyframes", hint="One keyframe per point, in order, at the end of the "
+                                                                "list: this pose with the hand at the point")
         with g.add_folder("Keyframes"):
+            self.tl_html = g.add_html(self.app.timeline_server.iframe_html(self.TL_HEIGHT, mode=self.TL_CHANNEL))
             self.list_md = g.add_markdown("")
             self.kf_pick = g.add_dropdown("Selected", [self.NO_SEL],
                                           hint="Selecting a keyframe puts its pose into the controls above")
@@ -2707,6 +2789,20 @@ class WholeBodyPanel:
         for i, sl in enumerate(self.waist_sl):
             sl.on_update(lambda _, i=i: self._synced() or self._do(lambda: self._on_waist(i)))
         self.arm_btn.on_click(lambda _: self._do(self._on_arms))
+        for s in config.SIDES:
+            for i, sl in enumerate(self.arm_sl[s]):
+                sl.on_update(lambda _, s=s, i=i: self._synced() or self._do(lambda: self._on_arm_joint(s, i)))
+        self.mv_btns.on_click(lambda ev: self._do(lambda: self._on_move_hand(ev.target.value)))
+        self._make_gizmos()
+        self._make_marker()
+        self.pt_xyz.on_update(lambda _: self._synced() or self._on_marker_typed())
+        self.pt_add.on_click(lambda _: self._do(self._on_add_point))
+        self.pt_hand.on_click(lambda _: self._do(self._on_marker_to_hand))
+        self.pt_pick.on_update(lambda _: self._synced() or self._do(self._on_pick_point))
+        self.pt_rename_btn.on_click(lambda _: self._do(self._on_rename_point))
+        self.pt_order.on_click(lambda ev: self._do(lambda: self._on_point_order(ev.target.value)))
+        self.pt_go.on_click(lambda _: self._do(self._on_go_point))
+        self.pt_kf.on_click(lambda _: self._do(self._on_points_kf))
         self.kf_pick.on_update(lambda _: self._synced() or self._do(self._on_pick))
         self.add_btn.on_click(lambda _: self._do(self._on_add))
         self.upd_btn.on_click(lambda _: self._do(self._on_update))
@@ -2762,7 +2858,10 @@ class WholeBodyPanel:
             for n in self._nodes.values():
                 n.remove()
             self._nodes.clear()
-            app.robot_frame.wxyz, app.robot_frame.position = (1.0, 0.0, 0.0, 0.0), (0.0, 0.0, 0.0)
+            self._place_gizmos()
+            self._draw_points()
+            if not app._robot_view:              # the live robot view keeps its frame (IMU tilt)
+                app.robot_frame.wxyz, app.robot_frame.position = (1.0, 0.0, 0.0, 0.0), (0.0, 0.0, 0.0)
             app._draw_scene()
             app._refresh(move_gizmo=True)
 
@@ -2794,6 +2893,8 @@ class WholeBodyPanel:
                 for i, sl in enumerate(self.leg_sl[s]):
                     sl.value = float(self.pose.legs[s][i])
                 self.hand_sl[s].value = round(float(self.pose.hands[s]), 2)
+                for i, sl in enumerate(self.arm_sl[s]):
+                    sl.value = float(self.pose.arms[s][i])
             for i, sl in enumerate(self.waist_sl):
                 sl.value = float(self.pose.waist[i])
             d = self.stance.drop(self.pose.legs) * 100
@@ -2869,6 +2970,215 @@ class WholeBodyPanel:
         self._set_pose(p)
         self._say(f"arms: {src.lower()}")
 
+    # ── arms ──
+    def _on_arm_joint(self, s: str, i: int) -> None:
+        p = self.pose.copy()
+        p.arms[s][i] = float(self.arm_sl[s][i].value)
+        self._set_pose(p)
+
+    def _on_move_hand(self, d: str) -> None:
+        side = self.mv_side.value
+        step = float(self.mv_step.value) / 100
+        delta = np.array(self.MOVE_DIRS[d], dtype=float) * step
+        self._set_pose(self.hand_ik.move(self.pose, side, delta, self.wb.scene))
+        self._say(f"{side} hand {d} {step * 100:.1f} cm (floor frame; legs and waist kept)")
+
+    def _make_gizmos(self) -> None:
+        """A transform gizmo on each hand (shown with the whole-body view): drag -> that arm's IK."""
+        sc = self.app.server.scene
+        for s in config.SIDES:
+            g = sc.add_transform_controls(f"/wb/hand_gizmo/{s}", scale=0.12, visible=False)
+            g.on_update(lambda ev, s=s: self._on_gizmo_event(s, getattr(ev, "phase", "update")))
+            self.gizmos[s] = g
+
+    def _on_gizmo_event(self, side: str, phase: str) -> None:
+        """viser: one callback per drag phase (start / update / end)."""
+        if phase == "start":
+            self._dragging = side
+            return
+        self._on_gizmo(side)
+        if phase == "end":
+            self._on_gizmo_end(side)
+
+    def _place_gizmos(self) -> None:
+        """Each hand gizmo on its hand (not the one being dragged); hidden off the whole-body view."""
+        show = self.view and not self._playing and not self.app._robot_view
+        hands = self.hand_ik.hands(self.pose) if show else {}
+        for s, g in self.gizmos.items():
+            g.visible = show
+            if show and s != self._dragging:
+                g.position, g.wxyz = wbm.scene_of(hands[s].translation), gc.wxyz_of(hands[s])
+
+    def _on_gizmo(self, side: str) -> None:
+        """A hand gizmo moved: that arm's IK to it (floor frame) with the current legs and waist. A target the
+        hand cannot reach, or a pose that fails a check, is refused (the pose stays; the gizmo snaps back
+        when let go)."""
+        if self._synced() or self._playing or not self.view:
+            return
+        with self.app.lock:
+            g = self.gizmos[side]
+            target = pin.SE3(gc.se3_from(g.position, g.wxyz).rotation, wbm.floor_of(g.position))
+            new, ok = self.hand_ik.solve(self.pose, side, target, max_iter=2 * config.IK_LIVE_ITER, spread=False)
+            if not ok:
+                self._say(f"{side} hand: target not reached (out of reach in this pose?); pose kept")
+                return
+            problem = self.checker.frame(new, self.wb.scene).problem
+            if problem:
+                self._say(f"{side} hand there: {problem}; pose kept")
+                return
+            self.pose = new
+            self._sync_controls()
+            self._show_pose()
+            self._say(f"{side} hand at {self._xyz(target.translation)}")
+
+    def _on_gizmo_end(self, side: str) -> None:
+        self._dragging = None
+        with self.app.lock:
+            self._place_gizmos()                         # back on the hand (also after a refused drag)
+
+    @staticmethod
+    def _xyz(p) -> str:
+        return f"({p[0]:+.3f}, {p[1]:+.3f}, {p[2]:+.3f}) m"
+
+    def _hands_text(self) -> str:
+        h = self.hand_ik.hands(self.pose)
+        return "  \n".join(f"{s} hand (floor frame): {self._xyz(h[s].translation)}" for s in config.SIDES)
+
+    # ── points ──
+    def _make_marker(self) -> None:
+        sc = self.app.server.scene
+        self.marker = sc.add_transform_controls("/wb/point_marker", scale=0.1, disable_rotations=True,
+                                                position=wbm.scene_of(self.MARKER_START), visible=False)
+        sc.add_icosphere("/wb/point_marker/ball", radius=0.015, color=self.POINT_SEL_COLOR)
+        self.marker.on_update(lambda _: self._on_marker_dragged())
+
+    def _marker_xyz(self) -> np.ndarray:
+        """The marker in the floor frame (the typed / dragged value)."""
+        return wbm.point_xyz(self.pt_xyz.value, "marker")
+
+    def _set_marker(self, xyz) -> None:
+        xyz = np.asarray(xyz, dtype=float)
+        self._syncing = True
+        try:
+            self.pt_xyz.value = tuple(round(float(v), 4) for v in xyz)
+        finally:
+            self._syncing = False
+        if self.marker is not None:
+            self.marker.position = wbm.scene_of(xyz)
+
+    def _on_marker_dragged(self) -> None:
+        if self.marker is None or not self.view:
+            return
+        with self.app.lock:
+            xyz = wbm.floor_of(self.marker.position)
+            self._syncing = True
+            try:
+                self.pt_xyz.value = tuple(round(float(v), 4) for v in xyz)
+            finally:
+                self._syncing = False
+
+    def _on_marker_typed(self) -> None:
+        with self.app.lock:
+            if self.marker is not None:
+                self.marker.position = wbm.scene_of(np.asarray(self.pt_xyz.value, dtype=float))
+
+    def _on_add_point(self) -> None:
+        p = self.wb.add_point(self._marker_xyz(), self.pt_name.value)
+        self.pt_sel = p.name
+        self.pt_name.value = ""
+        self._say(f"added {p.name} at {self._xyz(p.xyz)} (floor frame)")
+
+    def _on_marker_to_hand(self) -> None:
+        side = self.pt_side.value
+        self._set_view(True)
+        self._set_marker(self.hand_ik.hand(self.pose, side).translation)
+        self._say(f"marker on the {side} hand")
+
+    def _need_point(self) -> wbm.Point:
+        if not self.pt_sel:
+            raise wbm.WholeBodyError("select a point first")
+        return self.wb.point(self.pt_sel)
+
+    def _on_pick_point(self) -> None:
+        v = self.pt_pick.value
+        self.pt_sel = None if v == self.NO_SEL else v
+        if self.pt_sel:
+            p = self.wb.point(self.pt_sel)
+            self._set_marker(p.xyz)
+            self._syncing = True
+            try:
+                self.pt_rename.value = p.name
+            finally:
+                self._syncing = False
+            self._say(f"{p.name} at {self._xyz(p.xyz)}")
+
+    def _on_rename_point(self) -> None:
+        p = self._need_point()
+        old = p.name
+        self.wb.rename_point(old, self.pt_rename.value)
+        self.pt_sel = p.name
+        self._say(f"renamed {old} to {p.name}")
+
+    def _on_point_order(self, what: str) -> None:
+        p = self._need_point()
+        if what == "Delete":
+            self.wb.delete_point(p.name)
+            self.pt_sel = None
+            self._say(f"deleted {p.name}")
+        else:
+            self.wb.move_point(p.name, -1 if what == "Up" else 1)
+            self._say(f"moved {p.name} {what.lower()}")
+
+    def _on_go_point(self) -> None:
+        p = self._need_point()
+        side = self.pt_side.value
+        self._set_pose(self.wb.go_to_point(self.pose, side, p.name))
+        self._say(f"{side} hand at {p.name} (Add keyframe keeps this pose)")
+
+    def _on_points_kf(self) -> None:
+        side = self.pt_side.value
+        kfs = self.wb.points_to_keyframes(self.pose, side, float(self.pt_dur.value))
+        self.sel = kfs[-1].id
+        self._set_pose(kfs[-1].pose)
+        self._say(f"added {len(kfs)} keyframes ({', '.join(k.name for k in kfs)}) with the {side} hand; "
+                  f"the sequence is {self.wb.total_time():.1f} s")
+
+    def _points_list(self) -> None:
+        """The Points folder (list, dropdown) and the points in 3D, from the studio."""
+        if self.pt_sel is not None and not any(p.name == self.pt_sel for p in self.wb.points):
+            self.pt_sel = None
+        rows = [f"| {i} | {'▶ ' if p.name == self.pt_sel else ''}{p.name} | {p.xyz[0]:+.3f} | {p.xyz[1]:+.3f} | "
+                f"{p.xyz[2]:+.3f} |" for i, p in enumerate(self.wb.points, start=1)]
+        self.pt_md.content = ("| # | point | x | y | z |\n|---|---|---|---|---|\n" + "\n".join(rows)
+                              if rows else "_no points_")
+        self._syncing = True
+        try:
+            self.pt_pick.options = [self.NO_SEL] + [p.name for p in self.wb.points]
+            self.pt_pick.value = self.pt_sel or self.NO_SEL
+        finally:
+            self._syncing = False
+        self._draw_points()
+
+    def _draw_points(self) -> None:
+        """Each point a small sphere with its name (whole-body view only); the marker with them."""
+        for n in self._pt_nodes:
+            n.remove()
+        self._pt_nodes = []
+        show = self.view and not self.app._robot_view
+        if self.marker is not None:
+            self.marker.visible = show
+        if not show:
+            return
+        sc = self.app.server.scene
+        for i, p in enumerate(self.wb.points):
+            sel = p.name == self.pt_sel
+            at = wbm.scene_of(p.xyz)
+            self._pt_nodes.append(sc.add_icosphere(f"/wb/points/p{i}", radius=0.018 if sel else 0.012,
+                                                   color=self.POINT_SEL_COLOR if sel else self.POINT_COLOR,
+                                                   position=at))
+            self._pt_nodes.append(sc.add_label(f"/wb/points/l{i}", ("▶ " if sel else "") + p.name,
+                                               position=at + np.array([0.0, 0.0, 0.03]), font_screen_scale=0.7))
+
     # ── keyframes ──
     def _sel_kf(self) -> Optional[wbm.Keyframe]:
         try:
@@ -2883,7 +3193,11 @@ class WholeBodyPanel:
         return kf
 
     def _on_pick(self) -> None:
-        self.sel = self._labels.get(self.kf_pick.value)
+        self._select(self._labels.get(self.kf_pick.value))
+
+    def _select(self, kf_id: Optional[str]) -> None:
+        """The keyframe becomes the selected one; its pose, name and duration go into the controls."""
+        self.sel = kf_id
         kf = self._sel_kf()
         if kf is not None:
             self._syncing = True
@@ -2963,7 +3277,71 @@ class WholeBodyPanel:
             self.kf_pick.value = sel_label
         finally:
             self._syncing = False
+        self._points_list()
         self._readout()
+        self._publish()
+
+    # ── timeline (the arm editor's page, channel "wb") ──
+    @staticmethod
+    def _parts(p: wbm.Pose) -> Dict[str, np.ndarray]:
+        """The pose split by timeline lane."""
+        return {"legs": np.concatenate([p.legs["left"], p.legs["right"], p.waist]), "left": p.arms["left"],
+                "right": p.arms["right"], "hands": p.hand_vector()}
+
+    def _tl_state(self) -> dict:
+        """Every keyframe a block in each lane, one after the other (start = end of the previous one);
+        `hold`: that part does not change from the previous keyframe (the first: from standing)."""
+        lanes: Dict[str, list] = {k: [] for k in self.TL_LANES}
+        prev, t = self._parts(wbm.Pose.standing()), 0.0
+        for i, kf in enumerate(self.wb.keyframes):
+            cur = self._parts(kf.pose)
+            for k in self.TL_LANES:
+                lanes[k].append({"id": kf.id, "name": kf.name, "index": i, "start": round(t, 6),
+                                 "duration": float(kf.duration), "hold": bool(np.allclose(cur[k], prev[k], atol=1e-4))})
+            prev, t = cur, t + float(kf.duration)
+        return {"total": round(t, 6), "selected": self.sel, "grid": config.TIMELINE_GRID,
+                "min": config.WB_MIN_DURATION, "lanes": lanes}
+
+    def _publish(self) -> None:
+        self.app.timeline_server.publish(self._tl_state(), channel=self.TL_CHANNEL)
+
+    def _on_timeline_edit(self, body: dict) -> None:
+        """A request from the keyframe timeline (worker thread): select, set_duration, move (to a position),
+        delete, undo, redo. Applied and checked like the panel's buttons; the state is published afterwards
+        either way, so a refused drag snaps back on the page."""
+        with self.app.lock:
+            try:
+                if self._playing:
+                    raise StepError("whole-body preview is playing (Stop preview)")
+                op = body.get("op")
+                if op in ("undo", "redo"):
+                    self._on_edit(op.capitalize())
+                    return
+                kf = self.wb.find(str(body.get("id")))
+                if op == "select":
+                    self._select(kf.id)
+                elif op == "set_duration":
+                    self.wb.update(kf.id, duration=float(body["duration"]))
+                    self.sel = kf.id
+                    self._say(f"'{kf.name}': {self.wb.find(kf.id).duration:.1f} s; the sequence is "
+                              f"{self.wb.total_time():.1f} s")
+                elif op == "move":
+                    self.wb.move_to(kf.id, int(body["index"]))
+                    self.sel = kf.id
+                    self._say(f"moved '{kf.name}' to position {self.wb.index(kf.id) + 1}")
+                elif op == "delete":
+                    self.sel = kf.id
+                    self._on_order("Delete")
+                else:
+                    raise StepError(f"unknown timeline edit {op!r}")
+            except StepError as e:
+                self._say(str(e))
+            except (KeyError, TypeError, ValueError, ArithmeticError) as e:   # e.g. duration: Infinity
+                self._say(f"bad timeline edit: {e!r}")
+            except Exception as e:                   # never leave the page without a fresh state
+                self._say(f"timeline edit failed: {e!r}")
+            finally:
+                self._changed()
 
     def _readout(self) -> None:
         lines = []
@@ -2990,6 +3368,10 @@ class WholeBodyPanel:
     def _show_pose(self) -> None:
         self._last = self.checker.frame(self.pose, self.wb.scene, keep=True)
         self._draw(self.pose, self._last)
+        self._place_gizmos()
+        if self.marker is not None and self.marker.visible != (self.view and not self.app._robot_view):
+            self._draw_points()
+        self.hands_md.content = self._hands_text()
         self._readout()
 
     # ── 3D ──
@@ -3049,6 +3431,7 @@ class WholeBodyPanel:
         self._playing = True
         with self.app.lock:
             self._set_view(True)
+            self._place_gizmos()                         # hidden while playing
             c = self.wb.compiled
         try:
             self._say(f"whole-body preview ({c.total_time:.1f} s, simulation only)")
@@ -3062,12 +3445,15 @@ class WholeBodyPanel:
                 elif delay < -0.1 and i < c.n - 1:
                     continue                                 # behind: skip frames, keep the timing
                 p = c.pose(i)
+                if i % 5 == 0 or i == c.n - 1:               # 10 Hz is plenty for the page
+                    self.app.timeline_server.playhead(i / wbm.RATE, channel=self.TL_CHANNEL)
                 fit = self.stance.fit(p.legs)
                 r = self.checker.balance.evaluate_tilted(p.arms, p.legs, p.waist, rpy=fit.rpy[:2], hands=p.hands)
                 self._draw(p, wbm.FrameCheck(float(r["margin"]), fit.height, None, fit, r))
             self._say("whole-body preview stopped" if self._stop.is_set() else "whole-body preview done")
         finally:
             self._playing = False
+            self.app.timeline_server.playhead(None, channel=self.TL_CHANNEL)
             with self.app.lock:
                 self._show_pose()
 

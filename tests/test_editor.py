@@ -562,6 +562,7 @@ def _bare_app(studio):
     app.studio, app.lock, app._playing, app.sel = studio, threading.RLock(), False, None
     app.said, app.changed = [], 0
     app._say = app.said.append
+    app.wbp = _FakeWbp(False)                               # the Whole body tab's 3D view: off
 
     def changed(keep_edit=False):
         app.changed += 1
@@ -601,3 +602,76 @@ def test_timeline_edit_set_times_applies(studio):
     app._on_timeline_edit({"op": "set_times", "id": b, "start": 0.5, "duration": 2.0})
     assert app.changed == 1 and app.sel == b
     assert (studio.tl.find(b).start, studio.tl.find(b).duration) == (pytest.approx(0.5), pytest.approx(2.0))
+
+
+# ── arm-editor actions turn the Whole body tab's 3D view off (else the model would not move) ──
+
+class _FakeWbp:
+    def __init__(self, view):
+        self.view, self.calls = view, []
+
+    def _set_view(self, on, draw=True):
+        self.calls.append(on)
+        self.view = on
+
+
+def _app_with_wbp(studio, view=True):
+    app = _bare_app(studio)
+    app.wbp = _FakeWbp(view)
+    app._robot_view = False
+    app.played = []
+    app._play = lambda note="": app.played.append(note)
+    return app
+
+
+class _SyncThread:
+    def __init__(self, target, args=(), daemon=None):
+        self.target, self.args = target, args
+
+    def start(self):
+        self.target(*self.args)
+
+
+def test_play_preview_empty_says_so(studio, monkeypatch):
+    app = _app_with_wbp(studio)
+    monkeypatch.setattr(editor.threading, "Thread", _SyncThread)
+    app._on_play()
+    assert app.said == ["no blocks to preview"] and app.played == [] and app.wbp.view   # view untouched
+
+
+def test_play_preview_turns_the_whole_body_view_off(studio, monkeypatch):
+    studio.add_move("right", "joint", "right_arm_up", 1.5, OPEN, q_end=RAISE)
+    app = _app_with_wbp(studio)
+    monkeypatch.setattr(editor.threading, "Thread", _SyncThread)
+    app._on_play()
+    assert app.wbp.calls == [False] and not app.wbp.view
+    assert app.played and "whole-body view off" in app.played[0]
+    app.played.clear()
+    app._on_play()                                   # already off: no note, no second switch
+    assert app.wbp.calls == [False] and app.played == [""]
+
+
+def test_timeline_select_turns_the_whole_body_view_off(studio):
+    (b,) = studio.add_move("right", "joint", "reach", 1.5, OPEN, q_end=REACH)
+    app = _app_with_wbp(studio)
+    app._on_timeline_edit({"op": "select", "id": b})
+    assert not app.wbp.view and app.sel == b and "whole-body view off" in app.said[-1]
+
+
+def test_whole_body_view_off_keeps_the_live_robot_frame():
+    """With the live robot view on, turning the whole-body view off leaves the robot's frame alone."""
+    import types
+    pnl = editor.WholeBodyPanel.__new__(editor.WholeBodyPanel)
+    frame = types.SimpleNamespace(wxyz=(0.9, 0.1, 0.0, 0.0), position=(0.0, 0.0, -0.7))
+    hidden = types.SimpleNamespace(visible=False)
+    app = types.SimpleNamespace(arm_groups=[], gizmo=hidden, tcp_marker=hidden, robot_frame=frame, _robot_view=True,
+                                _draw_scene=lambda *a: None, _refresh=lambda **k: None)
+    pnl.app, pnl.view, pnl._syncing, pnl._nodes, pnl._playing = app, True, False, {}, False
+    pnl.view_cb, pnl.gizmos, pnl._dragging = types.SimpleNamespace(value=True), {}, None
+    pnl.marker, pnl._pt_nodes = None, []
+    pnl._set_view(False)
+    assert not pnl.view and frame.wxyz == (0.9, 0.1, 0.0, 0.0) and hidden.visible
+    app._robot_view = False
+    pnl._set_view(True, draw=False)
+    pnl._set_view(False)
+    assert frame.wxyz == (1.0, 0.0, 0.0, 0.0)

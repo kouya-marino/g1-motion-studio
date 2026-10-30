@@ -6,16 +6,29 @@ svg{display:block;width:100%;user-select:none;touch-action:none}
 text{fill:#fff;pointer-events:none}
 .tick{stroke:#555}.lbl{fill:#999}
 .blk{cursor:grab}
+#bar{display:none;gap:4px;padding:2px 4px 0 44px;align-items:center}
+#bar button{font:11px sans-serif;background:#333;color:#ddd;border:1px solid #555;border-radius:3px;padding:1px 8px;cursor:pointer}
+#bar button:hover{background:#444}
+#bar span{color:#999;margin-left:6px}
 </style></head><body>
+<div id="bar"><button data-op="delete" title="Delete the selected keyframe (Del)">Delete</button><button data-op="undo" title="Ctrl+Z">Undo</button><button data-op="redo" title="Ctrl+Y">Redo</button><span>legs lane: legs + waist · drag a block: order · its right edge: duration</span></div>
 <svg id="s" height="130"></svg>
 <script>
 const PORT = {{PORT}};
+// "arm": the arm editor's lanes (blocks placed freely in time); "wb": the Whole body tab's keyframes
+// (one after the other: a keyframe is a column over all lanes; drag = order, right edge = duration)
+const MODE = '{{MODE}}';
+const WB = MODE === 'wb';
 const host = parent.location.hostname || location.hostname;
-const base = `http://${host}:${PORT}`;
+const base = `http://${host}:${PORT}` + (WB ? '/wb' : '');
 const NS = 'http://www.w3.org/2000/svg';
-const COLORS = {right: '#d9534f', left: '#3b7dd8'};
-const LEFT = 44, RULER = 20, LANE_H = 36, GAP = 6, EDGE = 6;
+const COLORS = WB ? {legs: '#8e6bbf', left: '#3b7dd8', right: '#d9534f', hands: '#4f9a5c'}
+                  : {right: '#d9534f', left: '#3b7dd8'};
+const LANES = WB ? [['legs', 'Legs'], ['left', 'Left'], ['right', 'Right'], ['hands', 'Hands']]
+                 : [['right', 'Right'], ['left', 'Left']];
+const LEFT = 44, RULER = 20, LANE_H = WB ? 26 : 36, GAP = WB ? 4 : 6, EDGE = 6;
 const svg = document.getElementById('s');
+svg.setAttribute('height', RULER + LANES.length * (LANE_H + GAP));
 let state = null, playhead = null, drag = null;
 
 const el = (n, a, p) => { const e = document.createElementNS(NS, n);
@@ -35,6 +48,16 @@ function neighbours(lane, id) {
   return list;
 }
 
+// wb: where block b is drawn while dragging (resize shifts the later keyframes; a moved block floats)
+function wbPlace(b) {
+  if (!drag || !drag.moved) return [b.start, b.duration];
+  if (drag.mode === 'r') {
+    if (b.id === drag.id) return [b.start, drag.duration];
+    return [b.start > drag.s0 + 1e-9 ? b.start + drag.duration - drag.d0 : b.start, b.duration];
+  }
+  return b.id === drag.id ? [drag.start, b.duration] : [b.start, b.duration];
+}
+
 function render() {
   svg.replaceChildren();
   if (!state) { el('text', {x: 8, y: 20, class: 'lbl'}).textContent = 'waiting for editor...'; return; }
@@ -42,34 +65,62 @@ function render() {
     el('line', {x1: px(t), x2: px(t), y1: RULER - 5, y2: RULER, class: 'tick'});
     const tx = el('text', {x: px(t) + 2, y: 11, class: 'lbl'}); tx.textContent = t + 's';
   }
-  ['right', 'left'].forEach((lane, i) => {
+  if (WB && !(state.lanes.legs || []).length) {
+    const m = el('text', {x: LEFT + 6, y: laneY(0) + LANE_H / 2 + 4, class: 'lbl'});
+    m.textContent = 'no keyframes: make a pose, then Add keyframe';
+  }
+  LANES.forEach(([lane, label], i) => {
     const y = laneY(i);
     el('rect', {x: LEFT, y, width: width() - LEFT - 8, height: LANE_H, fill: '#2a2a2a'});
-    const l = el('text', {x: 6, y: y + LANE_H / 2 + 4, class: 'lbl'}); l.textContent = lane === 'right' ? 'Right' : 'Left';
-    for (const b of state.lanes[lane] || []) {
-      const d = drag && drag.id === b.id ? drag : null;
-      const s = d ? d.start : b.start, dur = d ? d.duration : b.duration;
+    const l = el('text', {x: 6, y: y + LANE_H / 2 + 4, class: 'lbl'}); l.textContent = label;
+    const blocks = (state.lanes[lane] || []).slice();
+    if (WB && drag) blocks.sort((a, b) => (a.id === drag.id) - (b.id === drag.id));   // the dragged one on top
+    for (const b of blocks) {
+      let s, dur, d = null;
+      if (WB) { [s, dur] = wbPlace(b); d = drag && drag.id === b.id && drag.moved ? drag : null; }
+      else { d = drag && drag.id === b.id ? drag : null; s = d ? d.start : b.start; dur = d ? d.duration : b.duration; }
       const g = el('g', {class: 'blk'});
       const r = el('rect', {x: px(s), y: y + 2, width: Math.max(2, px(s + dur) - px(s)), height: LANE_H - 4,
         rx: 3, fill: COLORS[lane], stroke: state.selected === b.id ? '#ffc107' : 'none', 'stroke-width': 3}, g);
-      const t = el('text', {x: px(s) + 4, y: y + LANE_H / 2 + 4}, g); t.textContent = b.name;
+      if (WB && b.hold) r.setAttribute('fill-opacity', '0.3');           // this part does not move here
+      if (WB && d && drag.mode !== 'r') r.setAttribute('opacity', '0.75');
+      const t = el('text', {x: px(s) + 4, y: y + LANE_H / 2 + 4}, g); t.textContent = WB && b.hold ? '' : b.name;
       r.addEventListener('pointerdown', e => down(e, lane, b, r));
       r.addEventListener('pointermove', e => { if (drag) return; const rel = e.clientX - r.getBoundingClientRect().left;
-        r.style.cursor = (!drag && (rel <= EDGE || rel >= r.getBoundingClientRect().width - EDGE)) ? 'ew-resize' : 'grab'; });
-      if (d) { const rd = el('text', {x: Math.min(px(s), width() - 140), y: y - 1, fill: '#fff'});
+        const w = r.getBoundingClientRect().width;
+        const edge = WB ? rel >= w - EDGE : (rel <= EDGE || rel >= w - EDGE);
+        r.style.cursor = (!drag && edge) ? 'ew-resize' : 'grab'; });
+      if (d && i === 0) { const rd = el('text', {x: Math.min(px(s), width() - 140), y: y - 1, fill: '#fff'});
+        rd.textContent = WB ? (drag.mode === 'r' ? `dur ${r2(dur).toFixed(1)}s` : `to position ${drag.index + 1}`)
+                            : `start ${r2(s).toFixed(1)}s  dur ${r2(dur).toFixed(1)}s`;
+        rd.style.fill = '#ffc107'; }
+      else if (d && !WB) { const rd = el('text', {x: Math.min(px(s), width() - 140), y: y - 1, fill: '#fff'});
         rd.textContent = `start ${r2(s).toFixed(1)}s  dur ${r2(dur).toFixed(1)}s`;
         rd.style.fill = '#ffc107'; }
     }
   });
-  if (playhead != null) el('line', {x1: px(playhead), x2: px(playhead), y1: 0, y2: laneY(2), stroke: '#2ecc71', 'stroke-width': 2});
+  if (playhead != null) el('line', {x1: px(playhead), x2: px(playhead), y1: 0, y2: laneY(LANES.length), stroke: '#2ecc71', 'stroke-width': 2});
 }
 
 function down(e, lane, b, r) {
   const rect = r.getBoundingClientRect(), rel = e.clientX - rect.left;
-  const mode = rel <= EDGE ? 'l' : rel >= rect.width - EDGE ? 'r' : 'move';
+  const mode = WB ? (rel >= rect.width - EDGE ? 'r' : 'move')
+                  : rel <= EDGE ? 'l' : rel >= rect.width - EDGE ? 'r' : 'move';
   drag = {id: b.id, lane, mode, x0: e.clientX, s0: b.start, d0: b.duration,
-          start: b.start, duration: b.duration, moved: false};
+          start: b.start, duration: b.duration, moved: false, index: b.index};
   svg.setPointerCapture(e.pointerId);  // svg is never re-rendered, so capture survives
+}
+
+function wbMove(dt) {
+  const min = state.min || 0.5;
+  if (drag.mode === 'r') {
+    drag.duration = r2(Math.max(min, snap(drag.d0 + dt)));
+    return;
+  }
+  const s = Math.max(0, Math.min(drag.s0 + dt, state.total - drag.d0));
+  drag.start = r2(s);
+  const mid = s + drag.d0 / 2;
+  drag.index = state.lanes.legs.filter(o => o.id !== drag.id && o.start + o.duration / 2 < mid).length;
 }
 
 function move(e) {
@@ -77,6 +128,7 @@ function move(e) {
   if (Math.abs(e.clientX - drag.x0) > 3) drag.moved = true;
   if (!drag.moved) return;
   const dt = (e.clientX - drag.x0) / (width() - LEFT - 8) * span();
+  if (WB) { wbMove(dt); render(); return; }
   const others = neighbours(drag.lane, drag.id), min = state.min || 0.2;
   const end0 = drag.s0 + drag.d0;
   // nearest neighbour end before / start after this block's original position
@@ -99,7 +151,9 @@ function up(e) {
   if (!drag) return;
   const d = drag; drag = null;
   if (!d.moved) post({op: 'select', id: d.id});
-  else post({op: 'set_times', id: d.id, start: d.start, duration: d.duration});
+  else if (!WB) post({op: 'set_times', id: d.id, start: d.start, duration: d.duration});
+  else if (d.mode === 'r') { if (Math.abs(d.duration - d.d0) > 1e-6) post({op: 'set_duration', id: d.id, duration: d.duration}); }
+  else if (d.index !== undefined && d.index !== null) post({op: 'move', id: d.id, index: d.index});
   render();
 }
 
@@ -112,5 +166,17 @@ function connect() {
 svg.addEventListener('pointermove', move); svg.addEventListener('pointerup', up);
 svg.addEventListener('pointercancel', () => { drag = null; render(); });
 window.addEventListener('resize', render);
+if (WB) {
+  const bar = document.getElementById('bar');
+  bar.style.display = 'flex';
+  const op = o => { if (o === 'delete') { if (state && state.selected) post({op: 'delete', id: state.selected}); }
+                    else post({op: o}); };
+  bar.querySelectorAll('button').forEach(b => b.addEventListener('click', () => op(b.dataset.op)));
+  window.addEventListener('keydown', e => {
+    if (e.key === 'Delete' || e.key === 'Backspace') { op('delete'); e.preventDefault(); }
+    else if ((e.ctrlKey || e.metaKey) && (e.key === 'y' || (e.key.toLowerCase() === 'z' && e.shiftKey))) { op('redo'); e.preventDefault(); }
+    else if ((e.ctrlKey || e.metaKey) && e.key.toLowerCase() === 'z') { op('undo'); e.preventDefault(); }
+  });
+}
 render(); connect();
 </script></body></html>

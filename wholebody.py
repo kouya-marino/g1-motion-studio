@@ -143,6 +143,38 @@ class Keyframe:
         return {"name": self.name, "duration": round(float(self.duration), 4), **self.pose.to_json()}
 
 
+@dataclass
+class Point:
+    """A named hand point in the floor frame (x forward, y left, z up from the floor), m."""
+    name: str
+    xyz: np.ndarray
+
+    def copy(self) -> "Point":
+        return Point(self.name, np.array(self.xyz, dtype=float))
+
+    def to_json(self) -> dict:
+        return {"name": self.name, "xyz": [round(float(v), DECIMALS) for v in self.xyz]}
+
+
+POINT_NAME = re.compile(r"^[A-Za-z0-9_\-]{1,32}$")
+POINT_RANGE = ((-1.5, 1.5), (-1.5, 1.5), (0.0, 2.0))      # m, floor frame: a sanity bound for typed / loaded points
+
+
+def point_xyz(xyz, where: str = "point") -> np.ndarray:
+    """A floor-frame point as 3 finite numbers inside POINT_RANGE (z: on or above the floor)."""
+    try:
+        v = np.array([float(x) for x in xyz], dtype=float)
+    except (TypeError, ValueError):
+        raise WholeBodyError(f"{where}: x, y, z must be numbers")
+    if v.shape != (3,) or not np.all(np.isfinite(v)):
+        raise WholeBodyError(f"{where}: x, y, z must be 3 finite numbers")
+    for a, (lo, hi), x in zip("xyz", POINT_RANGE, v):
+        if not lo <= x <= hi:
+            raise WholeBodyError(f"{where}: {a} = {x:+.2f} m is outside {lo:+.1f} .. {hi:+.1f} m"
+                                 + (" (z is up from the floor)" if a == "z" else ""))
+    return v
+
+
 def snap_duration(t: float) -> float:
     """Onto the TIMELINE_GRID (0.1 s); refused below WB_MIN_DURATION or above WB_MAX_DURATION."""
     try:
@@ -331,6 +363,103 @@ class Compiled:
         return Pose.from_vector(self.q[i], self.hands[i])
 
 
+# ── the hands in the floor frame (arm IK in a whole-body pose) ──────────────────────────────────
+
+def scene_of(p_floor) -> np.ndarray:
+    """Floor frame -> the 3D view's frame (pelvis origin of the arm editor: the grid at -PELVIS_HEIGHT)."""
+    return np.asarray(p_floor, dtype=float) + np.array([0.0, 0.0, -float(config.PELVIS_HEIGHT)])
+
+
+def floor_of(p_scene) -> np.ndarray:
+    """The 3D view's frame -> floor frame (x forward, y left, z up from the floor)."""
+    return np.asarray(p_scene, dtype=float) + np.array([0.0, 0.0, float(config.PELVIS_HEIGHT)])
+
+
+class HandIK:
+    """The hands (TCP, as in the arm editor) in the FLOOR frame of a whole-body pose, and arm IK to a floor-
+    frame target with the legs and the waist of that pose kept.
+
+    The arm models of g1_core are rooted at the pelvis with the waist locked at zero. In a whole-body pose:
+        hand_floor = pelvis_floor * W(waist) * fk_arm(q),   W(waist) = torso(waist) * torso(0)^-1
+    pelvis_floor: where the legs put the pelvis with the soles on the floor (legs.Stance.fit); torso(): the
+    torso link (both shoulders hang on it) in the pelvis frame. IK solves fk_arm(q) = (pelvis_floor * W)^-1 *
+    target with g1_core's solver (6D: the hand orientation of the target is reached too)."""
+
+    def __init__(self, checker: Checker):
+        self.checker = checker
+        self.stance = checker.stance
+        m = checker.cc.model
+        self.arms = {s: gc.ArmKinematics(s, m) for s in config.SIDES}
+        self.model, self.data = m, m.createData()
+        self.torso = m.getFrameId("torso_link")
+        self._waist_q = [m.joints[m.getJointId(n)].idx_q for n in WAIST_NAMES]
+        self._torso0 = self._torso(np.zeros(3))
+
+    def _torso(self, waist) -> pin.SE3:
+        q = pin.neutral(self.model)
+        q[self._waist_q] = np.asarray(waist, dtype=float)
+        pin.framesForwardKinematics(self.model, self.data, q)
+        return pin.SE3(self.data.oMf[self.torso])
+
+    def base(self, pose: Pose, fit: Optional[lg.Fit] = None) -> pin.SE3:
+        """Floor frame <- the arm models' root (the pelvis with the waist at zero), for this pose."""
+        fit = fit or self.stance.fit(pose.legs)
+        return fit.pelvis * self._torso(pose.waist) * self._torso0.inverse()
+
+    def hand(self, pose: Pose, side: str, fit: Optional[lg.Fit] = None) -> pin.SE3:
+        """The TCP of `side` in the floor frame."""
+        return self.base(pose, fit) * self.arms[side].fk(pose.arms[side])
+
+    def hands(self, pose: Pose) -> Dict[str, pin.SE3]:
+        fit = self.stance.fit(pose.legs)
+        return {s: self.hand(pose, s, fit) for s in config.SIDES}
+
+    def solve(self, pose: Pose, side: str, target: pin.SE3, max_iter: int = config.IK_MAX_ITER,
+              spread: bool = True) -> Tuple[Pose, bool]:
+        """`pose` with the arm of `side` moved so its hand is at `target` (floor frame, 6D); legs, waist, the
+        other arm and the hands kept. ok False: not reached (the pose returned is the closest try).
+        spread: when the warm start misses, also try from the rest pose (as the arm editor's Move hand)."""
+        arm = self.arms[side]
+        local = self.base(pose).actInv(target)
+        starts = [pose.arms[side]] + ([arm.q_rest] if spread else [])
+        q, ok = None, False
+        for st in starts:
+            q_try, ok = arm.solve(local, st, max_iter=max_iter)
+            if q is None or ok:
+                q = q_try
+            if ok:
+                break
+        out = pose.copy()
+        out.arms[side] = np.asarray(q, dtype=float)
+        return out, bool(ok)
+
+    def reach(self, pose: Pose, side: str, target: pin.SE3, scene: Optional[scn.Scene] = None,
+              what: str = "target", max_iter: int = config.IK_MAX_ITER, spread: bool = True) -> Pose:
+        """solve(), refused (WholeBodyError, plain words) if the hand cannot get there or the new pose fails a
+        check (balance, feet, limits, collision)."""
+        p = np.asarray(target.translation, dtype=float)
+        out, ok = self.solve(pose, side, target, max_iter=max_iter, spread=spread)
+        where = f"({p[0]:+.2f}, {p[1]:+.2f}, {p[2]:+.2f}) m"
+        if not ok:
+            raise WholeBodyError(f"{side} hand to {what} {where}: out of reach in this pose (hand orientation kept)")
+        problem = self.checker.frame(out, scene).problem
+        if problem:
+            raise WholeBodyError(f"{side} hand to {what} {where}: {problem}")
+        return out
+
+    def move(self, pose: Pose, side: str, delta, scene: Optional[scn.Scene] = None) -> Pose:
+        """The hand of `side` moved by `delta` (m, floor frame: x forward, y left, z up), orientation kept."""
+        cur = self.hand(pose, side)
+        target = pin.SE3(cur.rotation, cur.translation + np.asarray(delta, dtype=float))
+        d = np.asarray(delta, dtype=float) * 100
+        return self.reach(pose, side, target, scene, what=f"move ({d[0]:+.1f}, {d[1]:+.1f}, {d[2]:+.1f}) cm")
+
+    def to_point(self, pose: Pose, side: str, xyz, scene: Optional[scn.Scene] = None, name: str = "point") -> Pose:
+        """The hand of `side` at `xyz` (floor frame), its current orientation kept."""
+        target = pin.SE3(self.hand(pose, side).rotation, np.asarray(xyz, dtype=float))
+        return self.reach(pose, side, target, scene, what=name)
+
+
 # ── the editable sequence (no GUI) ───────────────────────────────────────────────────────────────
 
 class WholeBodyStudio:
@@ -343,8 +472,10 @@ class WholeBodyStudio:
 
     def __init__(self, checker: Optional[Checker] = None, scene: Optional[scn.Scene] = None):
         self.checker = checker or Checker()
+        self.hand_ik = HandIK(self.checker)
         self.scene = scene if scene is not None else scn.Scene()
         self.keyframes: List[Keyframe] = []
+        self.points: List[Point] = []                # hand points (floor frame), saved with the file
         self.compiled: Compiled = self.checker.compile([], self.scene)
         self.problem: Optional[str] = None
         self.source: Optional[str] = None
@@ -467,6 +598,91 @@ class WholeBodyStudio:
         if self.keyframes:
             self._apply([])
 
+    def move_to(self, kf_id: str, index: int) -> None:
+        """The keyframe to position `index` (0 = first) in the list (the timeline's drag)."""
+        i = self.index(kf_id)
+        j = int(index)
+        if not 0 <= j < len(self.keyframes):
+            raise WholeBodyError(f"position {j + 1} is outside 1 .. {len(self.keyframes)}")
+        if i == j:
+            return
+        new = self._copy()
+        new.insert(j, new.pop(i))
+        self._apply(new)
+
+    # ── hand points (not on the keyframe undo stack) ──
+    def point_index(self, name: str) -> int:
+        for i, p in enumerate(self.points):
+            if p.name == name:
+                return i
+        raise WholeBodyError(f"no point '{name}'")
+
+    def point(self, name: str) -> Point:
+        return self.points[self.point_index(name)]
+
+    def next_point_name(self) -> str:
+        used = {p.name for p in self.points}
+        n = 1
+        while f"point{n}" in used:
+            n += 1
+        return f"point{n}"
+
+    def add_point(self, xyz, name: Optional[str] = None) -> Point:
+        """A new point at the end of the list (name: point1, point2, ... when empty)."""
+        name = (name or "").strip() or self.next_point_name()
+        self._check_point_name(name)
+        p = Point(name, point_xyz(xyz, name))
+        self.points.append(p)
+        return p
+
+    def _check_point_name(self, name: str, own: Optional[str] = None) -> None:
+        if not POINT_NAME.match(name):
+            raise WholeBodyError("point name: letters, digits, - and _ only (at most 32)")
+        if name != own and any(p.name == name for p in self.points):
+            raise WholeBodyError(f"there is a point '{name}' already")
+
+    def rename_point(self, name: str, new: str) -> None:
+        p = self.point(name)
+        new = (new or "").strip()
+        self._check_point_name(new, own=name)
+        p.name = new
+
+    def set_point(self, name: str, xyz) -> None:
+        self.point(name).xyz = point_xyz(xyz, name)
+
+    def delete_point(self, name: str) -> None:
+        self.points.pop(self.point_index(name))
+
+    def move_point(self, name: str, delta: int) -> None:
+        i = self.point_index(name)
+        j = i + int(delta)
+        if not 0 <= j < len(self.points):
+            raise WholeBodyError("already first" if j < 0 else "already last")
+        self.points.insert(j, self.points.pop(i))
+
+    def go_to_point(self, pose: Pose, side: str, name: str) -> Pose:
+        """`pose` with the hand of `side` at the point (IK, legs/waist kept, hand orientation kept);
+        refused if out of reach or the pose fails a check."""
+        p = self.point(name)
+        return self.hand_ik.to_point(pose, side, p.xyz, self.scene, name=f"'{p.name}'")
+
+    def points_to_keyframes(self, pose: Pose, side: str, duration: float) -> List[Keyframe]:
+        """One keyframe per point, in order, at the end of the list: `pose` (legs, waist, other arm, hands)
+        with the hand of `side` at the point, its orientation the one of `pose`; each solve warm-started
+        from the previous point. All or nothing: a point out of reach, a pose or a move failing a check
+        refuses the lot (the reason names the point)."""
+        if not self.points:
+            raise WholeBodyError("no points yet: add one first")
+        dur = snap_duration(duration)
+        rot = self.hand_ik.hand(pose, side).rotation
+        prev, kfs = pose, []
+        for pt in self.points:
+            target = pin.SE3(rot, pt.xyz)
+            prev = self.hand_ik.reach(prev, side, target, self.scene, what=f"'{pt.name}'")
+            kfs.append(Keyframe(pt.name, dur, prev.copy()))
+        self._apply(self._copy() + kfs)
+        return kfs
+
     # ── file ──
     def to_json(self) -> dict:
         if not self.keyframes:
@@ -478,7 +694,8 @@ class WholeBodyStudio:
                 "created": datetime.datetime.now().isoformat(timespec="seconds"),
                 "keyframes": [k.to_json() for k in self.keyframes],
                 "traj": {"joints": list(JOINTS), "q": [[round(float(v), DECIMALS) for v in row] for row in c.q]},
-                "scene": self.scene.to_json(), "checks": c.summary()}
+                "scene": self.scene.to_json(), "checks": c.summary(),
+                "points": [p.to_json() for p in self.points]}
 
     @staticmethod
     def path(name: str) -> str:
@@ -547,6 +764,26 @@ class WholeBodyStudio:
             raise WholeBodyError(str(e))
         return out, sc
 
+    @staticmethod
+    def validate_points(d) -> List[Point]:
+        """The file's hand points; a file without `points` (older files) has none."""
+        raw = d.get("points", [])
+        if not isinstance(raw, list):
+            raise WholeBodyError("points must be a list")
+        out, seen = [], set()
+        for i, e in enumerate(raw):
+            where = f"points[{i}]"
+            if not isinstance(e, dict) or not isinstance(e.get("name"), str) or not POINT_NAME.match(e["name"]):
+                raise WholeBodyError(f"{where}: needs a name (letters, digits, - and _)")
+            if e["name"] in seen:
+                raise WholeBodyError(f"{where}: '{e['name']}' twice")
+            seen.add(e["name"])
+            xyz = e.get("xyz")
+            if not isinstance(xyz, list) or any(isinstance(v, bool) or not isinstance(v, (int, float)) for v in xyz):
+                raise WholeBodyError(f"{where}.xyz: expected 3 numbers")
+            out.append(Point(e["name"], point_xyz(xyz, where)))
+        return out
+
     def load(self, name: str) -> Optional[str]:
         """Open wholebody/<name>.json (undoable). Returns a warning, else None: the file fails today's checks
         (kept in `problem`, saving refused), or its stored traj differs from the recompiled one. The file's
@@ -559,6 +796,7 @@ class WholeBodyStudio:
         except json.JSONDecodeError as e:
             raise WholeBodyError(f"{name}.json is not valid JSON ({e})")
         kfs, sc = self.validate(d)
+        self.points = self.validate_points(d)
         self._undo.append(self._copy())
         del self._undo[:-config.UNDO_DEPTH]
         self._redo.clear()
