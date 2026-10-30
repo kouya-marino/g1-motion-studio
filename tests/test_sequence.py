@@ -94,3 +94,47 @@ def test_timeline_key_shape(timeline):
     sq.validate_sequence(seq)                       # right shape: fine
     del seq["timeline"]
     sq.validate_sequence(seq)                       # files without it still validate
+
+
+# ── M2: URDF joint limits ───────────────────────────────────────────────────────────────────────
+
+def test_joint_beyond_its_limit_is_reported_with_step_arm_and_joint():
+    seq = _example()
+    lo, hi = sq.arm_limits()["right"]
+    for q in seq["steps"][1]["traj"]["right"]:                 # the hold step: elbow past its upper limit
+        q[3] = float(hi[3] + 0.1)
+    problems = sq.safety_problems(seq)
+    assert len(problems) == 1
+    assert "step 2 (hold)" in problems[0] and "right elbow" in problems[0] and "joint limits" in problems[0]
+
+
+def test_limit_tolerance():
+    seq = _example()
+    _, hi = sq.arm_limits()["left"]
+    for st in seq["steps"]:
+        st["traj"]["left"][-1][0] = float(hi[0] + config.JOINT_LIMIT_TOL / 2)   # rounding: allowed
+    assert sq.limit_problems(seq) == []                         # (the jump there is a speed problem)
+    seq["steps"][0]["traj"]["left"][-1][0] = float(hi[0] + 2 * config.JOINT_LIMIT_TOL)
+    assert any("left shoulder_pitch" in p for p in sq.limit_problems(seq))
+
+
+def test_hand_edited_old_file_beyond_the_limits_is_refused(tmp_path):
+    """An old or hand-edited file passes the format checks; the player's preflight still refuses it."""
+    import collision
+    import player
+    seq = _example()
+    lo, _ = sq.arm_limits()["left"]
+    seq["steps"][0]["traj"]["left"][5][1] = float(lo[1] - 0.3)   # shoulder roll into the body, mid-step
+    seq.pop("created")
+    path = tmp_path / "old.json"
+    path.write_text(json.dumps(seq))
+    loaded = sq.validate_sequence(str(path))                    # still a valid file
+    with pytest.raises(player.Abort, match="left shoulder_roll.*outside its joint limits"):
+        player.preflight(loaded, collision.CollisionChecker())
+
+
+def test_shipped_sequences_are_within_the_limits():
+    import glob
+    import os
+    for path in glob.glob(os.path.join(config.HERE, "sequences", "*.json")):
+        assert sq.limit_problems(sq.validate_sequence(path)) == [], path

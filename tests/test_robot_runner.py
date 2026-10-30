@@ -90,3 +90,20 @@ def test_run_replaces_the_monitor_and_streams_state():
     r.play("s", ["x.json"], lambda *a: None)
     _wait(lambda: any(st["left"][3] == 0.5 for st in states))  # --stream-state reached the view
     assert r.mode == "play" and r.stop()
+
+
+def test_slow_drawing_keeps_only_the_newest_state():
+    """The pump never waits for drawing: with a slow view the older STATE lines are skipped, the newest is
+    drawn, and the player's pipe keeps draining (it would otherwise block the player's loop)."""
+    drawn, done = [], threading.Event()
+
+    def slow_view(st):
+        drawn.append(st["i"])
+        time.sleep(0.1)
+    r = editor.RobotRunner(lambda l: None, player=FAKE, on_state=slow_view)
+    t = time.time()
+    r._spawn(["--state-burst"], lambda code, out: done.set(), "monitor")
+    _wait(done.is_set, timeout=10.0)
+    assert time.time() - t < 5.0                       # 3000 lines x 0.1 s if every one were drawn
+    _wait(lambda: drawn and drawn[-1] == 2999, timeout=3.0)
+    assert len(drawn) < 100
