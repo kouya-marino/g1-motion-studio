@@ -2348,6 +2348,7 @@ class EditorApp:
 
     def _set_robot_view(self, on: bool):
         self._robot_view = on
+        self.wbp._place_gizmos()                  # the whole-body hand gizmos: not on the real robot
         if not on:
             self._motors = None
             self.hottest_html.content = mt.hottest_html(None)
@@ -2565,6 +2566,8 @@ class WholeBodyPanel:
     live robot view always wins. The table is the one of the Build tab, fixed on the floor."""
 
     ARM_SOURCES = ("Home (arm sequence start)", "End of the arm sequence", "Editor arm pose")
+    MOVE_DIRS = {"+x": (1, 0, 0), "-x": (-1, 0, 0), "+y": (0, 1, 0), "-y": (0, -1, 0), "+z": (0, 0, 1),
+                 "-z": (0, 0, -1)}
     OK_COLOR, BAD_COLOR, COM_COLOR = (40, 160, 70), (230, 40, 40), (150, 60, 200)
     NO_SEL = "(none)"
 
@@ -2573,7 +2576,10 @@ class WholeBodyPanel:
         self.wb = wbm.WholeBodyStudio(scene=app.studio.scene)
         self.checker = self.wb.checker
         self.stance = self.checker.stance
+        self.hand_ik = self.wb.hand_ik
         self.pose = wbm.Pose.standing()
+        self.gizmos: Dict[str, object] = {}          # side -> transform controls on that hand (whole-body view)
+        self._dragging: Optional[str] = None         # the side whose hand gizmo is being dragged
         self.sel: Optional[str] = None               # id of the selected keyframe
         self.view = False
         self._syncing = False
@@ -2612,6 +2618,20 @@ class WholeBodyPanel:
             self.arm_src = g.add_dropdown("Arms from", list(self.ARM_SOURCES))
             self.arm_btn = g.add_button("Set arms", hint="Both arms (and their hand values) from the choice above")
             self.hand_sl = {s: g.add_slider(f"{s} hand (1 open, 0 closed)", 0.0, 1.0, 0.05, 1.0) for s in config.SIDES}
+        with g.add_folder("Arms"):
+            g.add_markdown("Floor frame: **x** forward, **y** left, **z** up from the floor. Drag the gizmo on a "
+                           "hand in 3D (whole-body view) to move it; legs and waist stay.")
+            self.arm_sl: Dict[str, list] = {}
+            for s in config.SIDES:
+                lo, hi = self.hand_ik.arms[s].lower, self.hand_ik.arms[s].upper
+                with g.add_folder(f"{s.capitalize()} arm", expand_by_default=False):
+                    self.arm_sl[s] = [g.add_slider(sfx.replace("_", " "), float(lo[i]), float(hi[i]), 0.01,
+                                                   float(self.pose.arms[s][i]))
+                                      for i, sfx in enumerate(config.ARM_JOINT_SUFFIXES)]
+            self.mv_side = g.add_dropdown("Move hand", list(config.SIDES), initial_value="right")
+            self.mv_step = g.add_number("Step (cm)", 2.0, min=0.1, max=20.0, step=0.1)
+            self.mv_btns = g.add_button_group("Move", list(self.MOVE_DIRS))
+            self.hands_md = g.add_markdown("")
         with g.add_folder("Keyframes"):
             self.list_md = g.add_markdown("")
             self.kf_pick = g.add_dropdown("Selected", [self.NO_SEL],
@@ -2645,6 +2665,11 @@ class WholeBodyPanel:
         for i, sl in enumerate(self.waist_sl):
             sl.on_update(lambda _, i=i: self._synced() or self._do(lambda: self._on_waist(i)))
         self.arm_btn.on_click(lambda _: self._do(self._on_arms))
+        for s in config.SIDES:
+            for i, sl in enumerate(self.arm_sl[s]):
+                sl.on_update(lambda _, s=s, i=i: self._synced() or self._do(lambda: self._on_arm_joint(s, i)))
+        self.mv_btns.on_click(lambda ev: self._do(lambda: self._on_move_hand(ev.target.value)))
+        self._make_gizmos()
         self.kf_pick.on_update(lambda _: self._synced() or self._do(self._on_pick))
         self.add_btn.on_click(lambda _: self._do(self._on_add))
         self.upd_btn.on_click(lambda _: self._do(self._on_update))
@@ -2700,6 +2725,7 @@ class WholeBodyPanel:
             for n in self._nodes.values():
                 n.remove()
             self._nodes.clear()
+            self._place_gizmos()
             app.robot_frame.wxyz, app.robot_frame.position = (1.0, 0.0, 0.0, 0.0), (0.0, 0.0, 0.0)
             app._draw_scene()
             app._refresh(move_gizmo=True)
@@ -2732,6 +2758,8 @@ class WholeBodyPanel:
                 for i, sl in enumerate(self.leg_sl[s]):
                     sl.value = float(self.pose.legs[s][i])
                 self.hand_sl[s].value = round(float(self.pose.hands[s]), 2)
+                for i, sl in enumerate(self.arm_sl[s]):
+                    sl.value = float(self.pose.arms[s][i])
             for i, sl in enumerate(self.waist_sl):
                 sl.value = float(self.pose.waist[i])
             d = self.stance.drop(self.pose.legs) * 100
@@ -2806,6 +2834,80 @@ class WholeBodyPanel:
             p.hands = {s: float(app.hands[s]) for s in config.SIDES}
         self._set_pose(p)
         self._say(f"arms: {src.lower()}")
+
+    # ── arms ──
+    def _on_arm_joint(self, s: str, i: int) -> None:
+        p = self.pose.copy()
+        p.arms[s][i] = float(self.arm_sl[s][i].value)
+        self._set_pose(p)
+
+    def _on_move_hand(self, d: str) -> None:
+        side = self.mv_side.value
+        step = float(self.mv_step.value) / 100
+        delta = np.array(self.MOVE_DIRS[d], dtype=float) * step
+        self._set_pose(self.hand_ik.move(self.pose, side, delta, self.wb.scene))
+        self._say(f"{side} hand {d} {step * 100:.1f} cm (floor frame; legs and waist kept)")
+
+    def _make_gizmos(self) -> None:
+        """A transform gizmo on each hand (shown with the whole-body view): drag -> that arm's IK."""
+        sc = self.app.server.scene
+        for s in config.SIDES:
+            g = sc.add_transform_controls(f"/wb/hand_gizmo/{s}", scale=0.12, visible=False)
+            g.on_update(lambda ev, s=s: self._on_gizmo_event(s, getattr(ev, "phase", "update")))
+            self.gizmos[s] = g
+
+    def _on_gizmo_event(self, side: str, phase: str) -> None:
+        """viser: one callback per drag phase (start / update / end)."""
+        if phase == "start":
+            self._dragging = side
+            return
+        self._on_gizmo(side)
+        if phase == "end":
+            self._on_gizmo_end(side)
+
+    def _place_gizmos(self) -> None:
+        """Each hand gizmo on its hand (not the one being dragged); hidden off the whole-body view."""
+        show = self.view and not self._playing and not self.app._robot_view
+        hands = self.hand_ik.hands(self.pose) if show else {}
+        for s, g in self.gizmos.items():
+            g.visible = show
+            if show and s != self._dragging:
+                g.position, g.wxyz = wbm.scene_of(hands[s].translation), gc.wxyz_of(hands[s])
+
+    def _on_gizmo(self, side: str) -> None:
+        """A hand gizmo moved: that arm's IK to it (floor frame) with the current legs and waist. A target the
+        hand cannot reach, or a pose that fails a check, is refused (the pose stays; the gizmo snaps back
+        when let go)."""
+        if self._synced() or self._playing or not self.view:
+            return
+        with self.app.lock:
+            g = self.gizmos[side]
+            target = pin.SE3(gc.se3_from(g.position, g.wxyz).rotation, wbm.floor_of(g.position))
+            new, ok = self.hand_ik.solve(self.pose, side, target, max_iter=2 * config.IK_LIVE_ITER, spread=False)
+            if not ok:
+                self._say(f"{side} hand: target not reached (out of reach in this pose?); pose kept")
+                return
+            problem = self.checker.frame(new, self.wb.scene).problem
+            if problem:
+                self._say(f"{side} hand there: {problem}; pose kept")
+                return
+            self.pose = new
+            self._sync_controls()
+            self._show_pose()
+            self._say(f"{side} hand at {self._xyz(target.translation)}")
+
+    def _on_gizmo_end(self, side: str) -> None:
+        self._dragging = None
+        with self.app.lock:
+            self._place_gizmos()                         # back on the hand (also after a refused drag)
+
+    @staticmethod
+    def _xyz(p) -> str:
+        return f"({p[0]:+.3f}, {p[1]:+.3f}, {p[2]:+.3f}) m"
+
+    def _hands_text(self) -> str:
+        h = self.hand_ik.hands(self.pose)
+        return "  \n".join(f"{s} hand (floor frame): {self._xyz(h[s].translation)}" for s in config.SIDES)
 
     # ── keyframes ──
     def _sel_kf(self) -> Optional[wbm.Keyframe]:
@@ -2928,6 +3030,8 @@ class WholeBodyPanel:
     def _show_pose(self) -> None:
         self._last = self.checker.frame(self.pose, self.wb.scene, keep=True)
         self._draw(self.pose, self._last)
+        self._place_gizmos()
+        self.hands_md.content = self._hands_text()
         self._readout()
 
     # ── 3D ──
@@ -2987,6 +3091,7 @@ class WholeBodyPanel:
         self._playing = True
         with self.app.lock:
             self._set_view(True)
+            self._place_gizmos()                         # hidden while playing
             c = self.wb.compiled
         try:
             self._say(f"whole-body preview ({c.total_time:.1f} s, simulation only)")

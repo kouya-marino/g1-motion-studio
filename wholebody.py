@@ -331,6 +331,103 @@ class Compiled:
         return Pose.from_vector(self.q[i], self.hands[i])
 
 
+# ── the hands in the floor frame (arm IK in a whole-body pose) ──────────────────────────────────
+
+def scene_of(p_floor) -> np.ndarray:
+    """Floor frame -> the 3D view's frame (pelvis origin of the arm editor: the grid at -PELVIS_HEIGHT)."""
+    return np.asarray(p_floor, dtype=float) + np.array([0.0, 0.0, -float(config.PELVIS_HEIGHT)])
+
+
+def floor_of(p_scene) -> np.ndarray:
+    """The 3D view's frame -> floor frame (x forward, y left, z up from the floor)."""
+    return np.asarray(p_scene, dtype=float) + np.array([0.0, 0.0, float(config.PELVIS_HEIGHT)])
+
+
+class HandIK:
+    """The hands (TCP, as in the arm editor) in the FLOOR frame of a whole-body pose, and arm IK to a floor-
+    frame target with the legs and the waist of that pose kept.
+
+    The arm models of g1_core are rooted at the pelvis with the waist locked at zero. In a whole-body pose:
+        hand_floor = pelvis_floor * W(waist) * fk_arm(q),   W(waist) = torso(waist) * torso(0)^-1
+    pelvis_floor: where the legs put the pelvis with the soles on the floor (legs.Stance.fit); torso(): the
+    torso link (both shoulders hang on it) in the pelvis frame. IK solves fk_arm(q) = (pelvis_floor * W)^-1 *
+    target with g1_core's solver (6D: the hand orientation of the target is reached too)."""
+
+    def __init__(self, checker: Checker):
+        self.checker = checker
+        self.stance = checker.stance
+        m = checker.cc.model
+        self.arms = {s: gc.ArmKinematics(s, m) for s in config.SIDES}
+        self.model, self.data = m, m.createData()
+        self.torso = m.getFrameId("torso_link")
+        self._waist_q = [m.joints[m.getJointId(n)].idx_q for n in WAIST_NAMES]
+        self._torso0 = self._torso(np.zeros(3))
+
+    def _torso(self, waist) -> pin.SE3:
+        q = pin.neutral(self.model)
+        q[self._waist_q] = np.asarray(waist, dtype=float)
+        pin.framesForwardKinematics(self.model, self.data, q)
+        return pin.SE3(self.data.oMf[self.torso])
+
+    def base(self, pose: Pose, fit: Optional[lg.Fit] = None) -> pin.SE3:
+        """Floor frame <- the arm models' root (the pelvis with the waist at zero), for this pose."""
+        fit = fit or self.stance.fit(pose.legs)
+        return fit.pelvis * self._torso(pose.waist) * self._torso0.inverse()
+
+    def hand(self, pose: Pose, side: str, fit: Optional[lg.Fit] = None) -> pin.SE3:
+        """The TCP of `side` in the floor frame."""
+        return self.base(pose, fit) * self.arms[side].fk(pose.arms[side])
+
+    def hands(self, pose: Pose) -> Dict[str, pin.SE3]:
+        fit = self.stance.fit(pose.legs)
+        return {s: self.hand(pose, s, fit) for s in config.SIDES}
+
+    def solve(self, pose: Pose, side: str, target: pin.SE3, max_iter: int = config.IK_MAX_ITER,
+              spread: bool = True) -> Tuple[Pose, bool]:
+        """`pose` with the arm of `side` moved so its hand is at `target` (floor frame, 6D); legs, waist, the
+        other arm and the hands kept. ok False: not reached (the pose returned is the closest try).
+        spread: when the warm start misses, also try from the rest pose (as the arm editor's Move hand)."""
+        arm = self.arms[side]
+        local = self.base(pose).actInv(target)
+        starts = [pose.arms[side]] + ([arm.q_rest] if spread else [])
+        q, ok = None, False
+        for st in starts:
+            q_try, ok = arm.solve(local, st, max_iter=max_iter)
+            if q is None or ok:
+                q = q_try
+            if ok:
+                break
+        out = pose.copy()
+        out.arms[side] = np.asarray(q, dtype=float)
+        return out, bool(ok)
+
+    def reach(self, pose: Pose, side: str, target: pin.SE3, scene: Optional[scn.Scene] = None,
+              what: str = "target", max_iter: int = config.IK_MAX_ITER, spread: bool = True) -> Pose:
+        """solve(), refused (WholeBodyError, plain words) if the hand cannot get there or the new pose fails a
+        check (balance, feet, limits, collision)."""
+        p = np.asarray(target.translation, dtype=float)
+        out, ok = self.solve(pose, side, target, max_iter=max_iter, spread=spread)
+        where = f"({p[0]:+.2f}, {p[1]:+.2f}, {p[2]:+.2f}) m"
+        if not ok:
+            raise WholeBodyError(f"{side} hand to {what} {where}: out of reach in this pose (hand orientation kept)")
+        problem = self.checker.frame(out, scene).problem
+        if problem:
+            raise WholeBodyError(f"{side} hand to {what} {where}: {problem}")
+        return out
+
+    def move(self, pose: Pose, side: str, delta, scene: Optional[scn.Scene] = None) -> Pose:
+        """The hand of `side` moved by `delta` (m, floor frame: x forward, y left, z up), orientation kept."""
+        cur = self.hand(pose, side)
+        target = pin.SE3(cur.rotation, cur.translation + np.asarray(delta, dtype=float))
+        d = np.asarray(delta, dtype=float) * 100
+        return self.reach(pose, side, target, scene, what=f"move ({d[0]:+.1f}, {d[1]:+.1f}, {d[2]:+.1f}) cm")
+
+    def to_point(self, pose: Pose, side: str, xyz, scene: Optional[scn.Scene] = None, name: str = "point") -> Pose:
+        """The hand of `side` at `xyz` (floor frame), its current orientation kept."""
+        target = pin.SE3(self.hand(pose, side).rotation, np.asarray(xyz, dtype=float))
+        return self.reach(pose, side, target, scene, what=name)
+
+
 # ── the editable sequence (no GUI) ───────────────────────────────────────────────────────────────
 
 class WholeBodyStudio:
@@ -343,6 +440,7 @@ class WholeBodyStudio:
 
     def __init__(self, checker: Optional[Checker] = None, scene: Optional[scn.Scene] = None):
         self.checker = checker or Checker()
+        self.hand_ik = HandIK(self.checker)
         self.scene = scene if scene is not None else scn.Scene()
         self.keyframes: List[Keyframe] = []
         self.compiled: Compiled = self.checker.compile([], self.scene)
