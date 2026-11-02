@@ -36,7 +36,7 @@ On G1, `g1_stack/env.sh` must be sourced (`G1_STACK`: E-STOP file, agent token, 
 | `develop_pc` | day-to-day work, everything (PC + robot side) | you (feature branches merge here) |
 | `develop_g1` | only the robot side (`core/ g1/ model/ third_party/ sequences/` + `SOURCE_COMMIT`) | **CI only**, rebuilt after each green push to `develop_pc` |
 
-CI (`.github/workflows/ci.yml`) runs the tests on Python 3.8 (the robot's) and 3.12 on every push and pull
+CI (`.github/workflows/ci.yml`) runs the tests on Python 3.8 (the robot's) on every push and pull
 request; `develop_g1` is built only where the repo's Actions variable `BUILD_G1` is `true`.
 
 **The editor runs on your PC** and reaches the robot through `g1/g1_agent.py` on G1 (`MOTION_STUDIO_ROBOT`

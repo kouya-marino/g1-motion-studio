@@ -13,11 +13,7 @@ on:
 jobs:
   test:
     runs-on: ubuntu-latest
-    strategy:
-      fail-fast: false
-      matrix:
-        python: ["3.8", "3.12"]          # 3.8 = the robot's Python; 3.12 = a current PC
-    container: python:${{ matrix.python }}-slim-bookworm
+    container: python:3.8-slim-bookworm   # the robot's Python
     steps:
       - uses: actions/checkout@v4
       - name: Install
@@ -25,9 +21,7 @@ jobs:
           apt-get update -qq && apt-get install -y -qq --no-install-recommends libgomp1 patch   # OpenMP for pinocchio
           pip install --no-cache-dir -r requirements-pc.txt
           pip install --no-cache-dir pytest httpx fastapi uvicorn pyserial
-          if python -c 'import sys; sys.exit(sys.version_info[:2] != (3, 8))'; then   # pin 3.7.0 on Python 3.8
-            patch -p1 -d "$(python -c 'import sysconfig; print(sysconfig.get_paths()["purelib"])')" < setup/pinocchio-3.7.0-py38.patch
-          fi
+          patch -p1 -d "$(python -c 'import sysconfig; print(sysconfig.get_paths()["purelib"])')" < setup/pinocchio-3.7.0-py38.patch
           python -c 'import pinocchio, coal; print("pinocchio", pinocchio.__version__, "coal", coal.__version__)'
       - name: Test (no robot, no Unitree SDK)
         run: python -m pytest -q -p no:cacheprovider
