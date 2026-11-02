@@ -370,3 +370,16 @@ def test_token_file_rules(tmp_path, monkeypatch):
     assert ba.load_token(str(p)) == TOKEN
     with pytest.raises(SystemExit):
         ba.main(["--token-file", str(tmp_path / "missing")])   # refuses to start without one
+
+
+def test_token_lives_in_the_repos_secrets_folder():
+    """Default token path: secrets/motion_agent.token in this repo (git-ignored), same on the PC and the robot."""
+    import subprocess
+    import sys
+    env = {k: v for k, v in os.environ.items() if k != "MOTION_STUDIO_AGENT_TOKEN_FILE"}
+    out = subprocess.run([sys.executable, "-c", "from core import config; print(config.AGENT_TOKEN_FILE)"],
+                         cwd=ba.config.ROOT, env=env, capture_output=True, text=True, check=True).stdout.strip()
+    assert out == os.path.join(ba.config.ROOT, "secrets", "motion_agent.token")
+    with open(os.path.join(ba.config.ROOT, "secrets", ".gitignore")) as f:
+        rules = [l.strip() for l in f if l.strip() and not l.startswith("#")]
+    assert rules[0] == "*" and set(rules[1:]) == {"!.gitignore", "!README.md"}

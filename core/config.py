@@ -204,9 +204,10 @@ def stack_path(*parts: str) -> str:
 
 
 # Shared secret of the editor (PC) and the agent (G1): one line, never in git, chmod 600 (README).
-# G1: g1_stack/config/motion_agent.token; a PC sets MOTION_STUDIO_AGENT_TOKEN_FILE.
+# It lives in this repo's secrets/ folder (git-ignored) on both machines; MOTION_STUDIO_AGENT_TOKEN_FILE overrides.
+SECRETS_DIR = os.path.join(ROOT, "secrets")
 AGENT_TOKEN_FILE = (os.environ.get("MOTION_STUDIO_AGENT_TOKEN_FILE", "").strip()
-                    or stack_path("config", "motion_agent.token"))
+                    or os.path.join(SECRETS_DIR, "motion_agent.token"))
 AGENT_HOST = "0.0.0.0"
 AGENT_PORT = 8090
 AGENT_HEARTBEAT_S = 0.2                # s, the editor's heartbeat period on the agent's stream

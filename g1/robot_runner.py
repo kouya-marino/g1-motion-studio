@@ -233,13 +233,12 @@ class LocalRunner(Runner):
 def read_token(path: str) -> str:
     """The shared agent token (first line of the file). StepError if missing or empty."""
     if not path:
-        raise StepError("no agent token file: set MOTION_STUDIO_AGENT_TOKEN_FILE (on G1: source "
-                        "g1_stack/env.sh); see README 'Remote mode'")
+        raise StepError("no agent token file: put it in secrets/motion_agent.token (secrets/README.md)")
     try:
         with open(os.path.expanduser(path)) as f:
             token = f.read().strip()
     except OSError as e:
-        raise StepError(f"no agent token: cannot read {path} ({e.strerror or e}); see README 'Remote mode'")
+        raise StepError(f"no agent token: cannot read {path} ({e.strerror or e}); see secrets/README.md")
     if not token:
         raise StepError(f"no agent token: {path} is empty; see README 'Remote mode'")
     return token

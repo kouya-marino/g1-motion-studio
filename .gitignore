@@ -4,3 +4,4 @@ __pycache__/
 sequences/.robot_run.json
 sequences/.robot_run_*.json
 *.token
+.venv/

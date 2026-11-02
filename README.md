@@ -52,10 +52,8 @@ defaults to `remote`). `MOTION_STUDIO_ROBOT=local` runs the editor and the playe
 **First-time setup**
 1. **PC**: this repo, then *Running on a PC* below (Python packages; the robot model is in `model/`).
 2. **G1**: `deploy/deploy_g1.sh` from the PC (see *Deploying to G1*).
-3. **Token** (on G1, once): `python3 -c 'import secrets; print(secrets.token_hex(32))' >
-   ~/Workspace/prashant/g1_stack/config/motion_agent.token && chmod 600 ~/Workspace/prashant/g1_stack/config/motion_agent.token`;
-   copy that file to the PC (keep it secret, `chmod 600`, never commit it; `*.token` is git-ignored) and set
-   `MOTION_STUDIO_AGENT_TOKEN_FILE` to its path on the PC.
+3. **Token** (once): `secrets/motion_agent.token`, the same file on G1 and on the PC; `secrets/` is
+   git-ignored. How to make it: `secrets/README.md`.
 
 **Every session**
 1. G1: `tmux new -s agent` → `source ~/Workspace/prashant/g1_stack/env.sh && cd
@@ -325,17 +323,20 @@ hand ports and when rt/lowstate was last seen):
 
 | Setting (environment) | Default | |
 |---|---|---|
-| `MOTION_STUDIO_ROBOT` | `local` | `local` or `remote` |
+| `MOTION_STUDIO_ROBOT` | `remote` | `local` or `remote` |
 | `MOTION_STUDIO_AGENT` | `http://192.168.100.99:8090` | the agent on G1 (Wi-Fi IP) |
-| `MOTION_STUDIO_AGENT_TOKEN_FILE` | `$G1_STACK/config/motion_agent.token` (none on a PC) | the shared token (PC and G1) |
+| `MOTION_STUDIO_AGENT_TOKEN_FILE` | `secrets/motion_agent.token` | the shared token (PC and G1) |
 | `MOTION_STUDIO_MODEL_DIR` | `model/` | another g1_description folder (optional) |
 
-**Token** (a secret: never in git, the repo ignores `*.token`). Once, on G1:
+**Token**: `secrets/motion_agent.token`, the same file on G1 (in the deployed folder) and on the PC (in this
+repo). `secrets/` is git-ignored, so it never reaches GitHub; deploys never touch it. Make it once on G1 and
+copy it to the PC (`secrets/README.md`):
 ```
-python3 -c 'import secrets; print(secrets.token_hex(32))' > ~/Workspace/prashant/g1_stack/config/motion_agent.token
-chmod 600 ~/Workspace/prashant/g1_stack/config/motion_agent.token
+cd ~/Workspace/prashant/g1_stack/apps/g1-motion-studio && mkdir -p secrets     # on G1
+python3 -c 'import secrets; print(secrets.token_hex(32))' > secrets/motion_agent.token && chmod 600 secrets/motion_agent.token
+scp unitree@192.168.100.99:Workspace/prashant/g1_stack/apps/g1-motion-studio/secrets/motion_agent.token secrets/   # on the PC
+chmod 600 secrets/motion_agent.token
 ```
-Copy the same file to the PC (e.g. `scp`), `chmod 600` it there, and point `MOTION_STUDIO_AGENT_TOKEN_FILE` at it.
 The agent refuses to start without the file, with a token shorter than 32 characters, or with a file others
 can read.
 
@@ -348,9 +349,7 @@ python g1/g1_agent.py            # --port 8090, --token-file FILE, --iface eth0
 ```
 It logs every request, refusal and player line to the terminal. Then on the PC:
 ```
-export MOTION_STUDIO_ROBOT=remote MOTION_STUDIO_AGENT=http://192.168.100.99:8090
-export MOTION_STUDIO_AGENT_TOKEN_FILE=~/motion_agent.token
-python studio/editor.py
+python studio/editor.py             # remote mode and secrets/motion_agent.token are the defaults
 ```
 
 What the agent does and refuses (the player keeps every one of its own checks: validation, joint limits,

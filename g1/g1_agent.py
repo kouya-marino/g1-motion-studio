@@ -59,7 +59,8 @@ def log(*args) -> None:
 
 def load_token(path: str) -> str:
     """The shared token. SystemExit with how to make one if it is missing, empty, short or readable by others."""
-    how = (f"create it on G1 (and copy the same file to the PC):\n"
+    how = (f"create it on G1 (and copy the same file to the PC's secrets/ folder):\n"
+           f"  mkdir -p {os.path.dirname(path) or '.'}\n"
            f"  python3 -c 'import secrets; print(secrets.token_hex(32))' > {path}\n  chmod 600 {path}")
     try:
         st = os.stat(path)
