@@ -73,7 +73,7 @@ of the committed HEAD, plus a `DEPLOYED` file naming the commit. Edit only in th
 deploy/deploy_g1.sh --dry-run    # what would change on G1
 deploy/deploy_g1.sh              # deploy (G1_HOST / G1_DIR override the target)
 ```
-It refuses with uncommitted changes, from a git identity outside `@robotg1.invalid`, or while `player.py` /
+It refuses with uncommitted changes, from a checkout without `git config robotg1.deploy true`, or while `player.py` /
 `g1_agent.py` run on G1. Code folders are mirrored exactly; `sequences/` is only added to. The first deploy
 moves an old git checkout aside (`g1-motion-studio.repo-backup-<date>`). After a deploy that changes hand or
 arm handling, run `python g1/hands_test.py --side right` (and left) with someone watching before any Play.
