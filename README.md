@@ -78,13 +78,25 @@ It refuses with uncommitted changes, from a checkout without `git config robotg1
 moves an old git checkout aside (`g1-motion-studio.repo-backup-<date>`). After a deploy that changes hand or
 arm handling, run `python g1/hands_test.py --side right` (and left) with someone watching before any Play.
 
-## Setup (already done on G1)
-Everything runs in the g1_stack environment: `source ~/Workspace/prashant/g1_stack/env.sh`.
-Pinocchio 3.7 and coal come with the stack; the editor adds `viser==1.1.1` and `yourdfpy==0.0.60`
-(in `scripts/setup/requirements.txt`). The robot model is in the repo, `model/` (Unitree's g1_description:
-`g1_29dof_rev_1_0_with_inspire_hand_DFQ.urdf` = with G1's Inspire hands, `g1_29dof_rev_1_0.urdf` = without;
-see `model/README.md` and *Inspire hands in the model*).
-Run the tests: `python -m pytest` (no robot needed).
+## Setup on the robot
+G1 already has all of this in the g1_stack environment: `source ~/Workspace/prashant/g1_stack/env.sh`.
+On another G1 (Jetson, Ubuntu 20.04, Python >= 3.8), set up the robot side once:
+1. **CycloneDDS** (the DDS the G1 speaks), C library from the `releases/0.10.x` line of
+   https://github.com/eclipse-cyclonedds/cyclonedds (G1: `0.10.5-7-g5041f356`), built and installed;
+   set `CYCLONEDDS_HOME` to its install prefix.
+2. **unitree_sdk2_python** (`unitree_sdk2py`: `rt/lowstate`, `rt/arm_sdk`, LowCmd CRC), from
+   https://github.com/unitreerobotics/unitree_sdk2_python (G1: commit `a035ade`, version 1.0.1):
+   `git clone https://github.com/unitreerobotics/unitree_sdk2_python && cd unitree_sdk2_python &&
+   CYCLONEDDS_HOME=... pip install -e .` (installs the `cyclonedds` Python binding, 0.10.2 on G1).
+   Its README has the details and the G1 examples.
+3. **Python packages**: `pip install numpy "pin>=3.7" fastapi uvicorn websockets pyserial`
+   (G1: pinocchio 3.7.0, coal 3.0.1, numpy 1.24.4).
+4. **Code**: `deploy/deploy_g1.sh` from the PC (*Deploying to G1*). The robot model (`model/`) and the
+   hand driver (`third_party/inspire_hand`) come with it; nothing else to download.
+5. **Hands**: Inspire RH56DFQ on USB serial; the default ports are G1's by-id names (`core/config.py`),
+   `LEFT_HAND_PORT` / `RIGHT_HAND_PORT` override them. Check with `python g1/hands_test.py --side right`.
+
+Run the tests on the PC: `python -m pytest` (no robot needed; `pytest` and `httpx` for the agent tests).
 
 ## Daily use
 1. **Edit:** `python studio/editor.py`, open http://192.168.100.99:8080. The panel: **Status** and **STOP robot** on top;
@@ -288,7 +300,7 @@ The editor can start `g1/player.py` for you; the player still does every check a
 The editor and the Whole body tab run on any PC with Python ≥ 3.8; nothing in them needs the Unitree SDK,
 the hands driver or `systemctl` (only `g1/player.py` does, and it stays on G1). Robot actions then go
 through the G1 agent (*Remote mode*); without it the Robot tab just says "not connected".
-1. Code: copy this repo from G1 (with `.git`), branch `develop-g1-pc`.
+1. Code: clone this repo.
 2. Python: `python3 -m venv .venv && . .venv/bin/activate && pip install -r requirements-pc.txt`
    (numpy, pinocchio + coal via the `pin` wheels, viser 1.1.1, yourdfpy 0.0.60, trimesh, websockets).
    - **Ubuntu**: as above.
@@ -448,6 +460,23 @@ from; null if never saved) and `exported` (time). It is written to a temporary f
   pull would cost convergence; "reached" means within 1 mm / 0.5°.
 - Collision: links up to two joints apart are not checked (they sit within 2 cm by design); nor the links of
   one hand against each other or a hand against its own forearm.
+
+## Third-party code and data
+| What | From | License | Used for |
+|---|---|---|---|
+| G1 robot model: 2 URDFs + 61 meshes | [unitree_ros](https://github.com/unitreerobotics/unitree_ros/tree/master/robots) `robots/g1_description`, commit `5994d4f` | BSD-3-Clause, `model/LICENSE` | copied unchanged into `model/` (`model/README.md`) |
+| `unitree_sdk2py` | [unitree_sdk2_python](https://github.com/unitreerobotics/unitree_sdk2_python) | BSD-3-Clause | installed on the robot: `g1/player.py` (DDS, LowCmd, CRC) |
+| Arm gains `KP_ARM`, `KD_ARM`, `KP_WRIST` | unitree_sdk2_python `example/g1/high_level/g1_arm7_sdk_dds_example.py` | BSD-3-Clause | `core/config.py` |
+| CycloneDDS + Python binding | [eclipse-cyclonedds](https://github.com/eclipse-cyclonedds) | EPL-2.0 or EDL-1.0 | under `unitree_sdk2py` |
+| Inspire hand driver | humanoid-g1 `inspire_hand/`, commit `e3154c2` | none stated | copied unchanged into `third_party/inspire_hand` (`third_party/README.md`) |
+| Arm-server idle pose and waist gains | humanoid-g1 `upper_body/arm_positions.py` (IdlePosition), `arm_control_3.py` | none stated | `Q_REST`, `ARM_SERVER_IDLE`, `WAIST_KP`/`WAIST_KD` in `core/config.py` |
+| Pinocchio, coal | [stack-of-tasks/pinocchio](https://github.com/stack-of-tasks/pinocchio), [coal-library/coal](https://github.com/coal-library/coal) | BSD-2-Clause, BSD | kinematics, IK, centre of mass, collision |
+| viser, yourdfpy, trimesh | [nerfstudio-project/viser](https://github.com/nerfstudio-project/viser), [clemense/yourdfpy](https://github.com/clemense/yourdfpy), [mikedh/trimesh](https://github.com/mikedh/trimesh) | Apache-2.0, MIT, MIT | the editor's 3D view, URDF and mesh loading |
+| FastAPI, uvicorn, websockets | fastapi, encode/uvicorn, python-websockets | MIT, BSD-3-Clause, BSD-3-Clause | the G1 agent and the editor's link to it |
+| pyserial, NumPy | pyserial, numpy | BSD-3-Clause | hand serial port; arrays everywhere |
+
+Files copied into this repo keep their upstream content and license; installed packages are not
+redistributed here.
 
 ## Troubleshooting
 | Symptom | Fix |

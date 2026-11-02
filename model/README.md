@@ -3,6 +3,7 @@
 Copied unchanged from Unitree's `unitree_ros`, `robots/g1_description`:
 - repo: https://github.com/unitreerobotics/unitree_ros
 - commit: `5994d4faef0a9cadd3287f8de0199a67eeb2a259` (2026-09-30), the copy in G1's `g1_stack/third_party/unitree_ros`
+- license: BSD 3-Clause, Unitree Robotics, kept in `model/LICENSE` (required when redistributing these files)
 
 | File | Used for |
 |---|---|
