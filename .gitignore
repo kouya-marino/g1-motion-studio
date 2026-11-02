@@ -5,3 +5,8 @@ sequences/.robot_run.json
 sequences/.robot_run_*.json
 *.token
 .venv/
+
+# slide-grasp simulator: calculation outputs
+studio/slide_grasp/out/
+studio/slide_grasp/sim/out/
+studio/slide_grasp/sim/_cache/
