@@ -29,23 +29,25 @@ Sequences are JSON files in `sequences/` (dense joint trajectories, radians, pel
 On G1, `g1_stack/env.sh` must be sourced (`G1_STACK`: E-STOP file, agent token, grasp folder). Run programs from the repo root, either as files
 (`python g1/player.py ...`) or as modules (`python -m g1.player ...`).
 
-## Branches: which setup is this?
-| Branch | Where the editor runs | Link to the robot |
+## Branches and setup
+| Branch | What | Who writes it |
 |---|---|---|
-| `develop-g1` | **on G1** (the Jetson); you open it in a browser over Wi-Fi | `g1/player.py` on G1, DDS over **eth0** |
-| **`develop-g1-pc`** (this one) | **on your PC / laptop** (Ubuntu, macOS, Windows via WSL) | `g1/g1_agent.py` on G1, the PC talks to it over **Wi-Fi**; `g1/player.py` still runs on G1 |
+| `main` | tested on the robot | merges from `develop_pc` |
+| `develop_pc` | day-to-day work, everything (PC + robot side) | you (feature branches merge here) |
+| `develop_g1` | only the robot side (`core/ g1/ model/ third_party/ sequences/` + `SOURCE_COMMIT`) | **CI only**, rebuilt after each green push to `develop_pc` |
 
-On this branch **the editor runs on your PC** and the robot is reached through `g1/g1_agent.py`
-(`MOTION_STUDIO_ROBOT` defaults to `remote` here). The same branch is checked out **on G1 too**, but only to
-run `g1/g1_agent.py` (and the `g1/player.py` it starts) — you don't edit on G1. Everything on G1 instead:
-`develop-g1` (or `MOTION_STUDIO_ROBOT=local` here).
+CI (`.github/workflows/ci.yml`) runs the tests on Python 3.8 (the robot's) and 3.12 on every push and pull
+request; `develop_g1` is built only where the repo's Actions variable `BUILD_G1` is `true`.
+
+**The editor runs on your PC** and reaches the robot through `g1/g1_agent.py` on G1 (`MOTION_STUDIO_ROBOT`
+defaults to `remote`). `MOTION_STUDIO_ROBOT=local` runs the editor and the player on the same machine instead.
 
 **Where what lives**
 | | PC (laptop) | G1 |
 |---|---|---|
-| Repo | this repo, `develop-g1-pc` (you work here: editor, Whole body, all sequences / whole-body files) | the same repo, `develop-g1-pc`, only to run the agent |
+| Code | this repo (you work here: editor, Whole body, all sequences / whole-body files) | a deployed snapshot of the robot side (*Deploying to G1*) |
 | Runs | `python studio/editor.py` → http://localhost:8080 (+ timeline :8083) | `python g1/g1_agent.py` in tmux (:8090) |
-| Needs | Python ≥ 3.8 + `requirements-pc.txt`, the token file. **No ROS, no Unitree SDK** | the g1_stack environment (as now) and the token file |
+| Needs | Python ≥ 3.8 + `requirements-pc.txt`, the token file. **No ROS, no Unitree SDK** | *Setup on the robot* and the token file |
 
 **First-time setup**
 1. **PC**: this repo, then *Running on a PC* below (Python packages; the robot model is in `model/`).
@@ -61,10 +63,6 @@ run `g1/g1_agent.py` (and the `g1/player.py` it starts) — you don't edit on G1
 2. PC: `python studio/editor.py`, open http://localhost:8080; the Robot tab shows the connection to G1.
 
 Details: *Running on a PC* and *Remote mode* below.
-
-Code shared by both setups (editor, sequences, collision, player, whole body, …) is changed on
-**`develop-g1` first**, then merged into `develop-g1-pc` (`git checkout develop-g1-pc && git merge
---no-ff develop-g1`); PC/agent-only changes go to `develop-g1-pc` only.
 
 ## Deploying to G1
 G1 does not hold a repo: it gets a **snapshot** of the robot side (`core/ g1/ model/ third_party/ sequences/`)
@@ -319,7 +317,7 @@ Two ways to run, chosen by `MOTION_STUDIO_ROBOT` when the editor starts (the Rob
 which, and in remote mode the connection, agent version, G1 busy / idle, web E-STOP, g1-armserver,
 hand ports and when rt/lowstate was last seen):
 - **remote** (default on this branch): editor on the PC, robot through `g1/g1_agent.py` on G1.
-- **local**: everything on G1; the editor starts `g1/player.py` itself (as on `develop-g1`).
+- **local**: everything on G1; the editor starts `g1/player.py` itself.
 - **remote**: the editor on a PC; `g1/g1_agent.py` on G1 starts `g1/player.py` there. Dry run, Play,
   STOP, Read pose / Take robot pose and Live robot view work as in local mode, with the same dialogs.
 

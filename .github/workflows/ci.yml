@@ -1,0 +1,62 @@
+name: CI
+
+# Tests on every push and pull request. After a green push to develop_pc, develop_g1 is rebuilt from it: only the
+# robot side (core/ g1/ model/ third_party/ sequences/) plus SOURCE_COMMIT. develop_g1 is written by CI only, and
+# only in a repo whose Actions variable BUILD_G1 is "true" (Settings > Secrets and variables > Actions > Variables).
+
+on:
+  push:
+    branches: [main, develop_pc]
+  pull_request:
+  workflow_dispatch:
+
+jobs:
+  test:
+    runs-on: ubuntu-latest
+    strategy:
+      fail-fast: false
+      matrix:
+        python: ["3.8", "3.12"]          # 3.8 = the robot's Python; 3.12 = a current PC
+    container: python:${{ matrix.python }}-slim-bookworm
+    steps:
+      - uses: actions/checkout@v4
+      - name: Install
+        run: |
+          pip install --no-cache-dir -r requirements-pc.txt
+          pip install --no-cache-dir pytest httpx fastapi uvicorn pyserial
+      - name: Test (no robot, no Unitree SDK)
+        run: python -m pytest -q -p no:cacheprovider
+
+  build-g1:
+    needs: test
+    if: github.event_name == 'push' && github.ref == 'refs/heads/develop_pc' && vars.BUILD_G1 == 'true'
+    runs-on: ubuntu-latest
+    permissions:
+      contents: write
+    concurrency: develop_g1
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          fetch-depth: 0
+      - name: Rebuild develop_g1 from develop_pc
+        run: |
+          set -euo pipefail
+          src=$(git rev-parse HEAD)
+          snap=$(mktemp -d)
+          git archive "$src" core g1 model third_party sequences | tar -x -C "$snap"
+          printf 'Robot side of Motion Studio, built by CI from develop_pc %s.\nDo not edit this branch: change develop_pc.\n' "$src" > "$snap/SOURCE_COMMIT"
+          export GIT_INDEX_FILE="$(mktemp -u)"
+          (cd "$snap" && git --git-dir="$GITHUB_WORKSPACE/.git" --work-tree=. add -A -f .)
+          tree=$(git write-tree)
+          parent=""
+          if git ls-remote --exit-code --heads origin develop_g1 >/dev/null; then
+            git fetch -q origin develop_g1
+            parent=$(git rev-parse FETCH_HEAD)
+            [ "$(git rev-parse "$parent^{tree}")" != "$tree" ] || { echo "develop_g1 already matches"; exit 0; }
+          fi
+          export GIT_AUTHOR_NAME="github-actions[bot]" GIT_AUTHOR_EMAIL="41898282+github-actions[bot]@users.noreply.github.com"
+          export GIT_COMMITTER_NAME="$GIT_AUTHOR_NAME" GIT_COMMITTER_EMAIL="$GIT_AUTHOR_EMAIL"
+          msg="develop_g1 from develop_pc $(git rev-parse --short "$src"): $(git log -1 --format=%s "$src")"
+          commit=$(git commit-tree "$tree" ${parent:+-p "$parent"} -m "$msg")
+          git push origin "$commit:refs/heads/develop_g1"
+          echo "develop_g1 -> $commit ($msg)"

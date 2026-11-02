@@ -182,7 +182,7 @@ def test_wrong_or_missing_token(served, tmp_path):
 
 
 def test_backend_choice(monkeypatch):
-    assert config.ROBOT_BACKEND == "remote" or "MOTION_STUDIO_ROBOT" in __import__("os").environ   # develop-g1-pc default
+    assert config.ROBOT_BACKEND == "remote" or "MOTION_STUDIO_ROBOT" in __import__("os").environ   # remote is the default
     assert isinstance(rr.make_runner(lambda l: None, backend="local"), rr.LocalRunner)
     assert editor.RobotRunner is rr.LocalRunner
     r = rr.make_runner(lambda l: None, backend="remote")

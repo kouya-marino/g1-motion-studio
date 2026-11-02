@@ -594,7 +594,7 @@ class RemoteRunner(Runner):
 
 
 def make_runner(on_line, on_state=None, on_status=None, backend: Optional[str] = None) -> Runner:
-    """The backend chosen by MOTION_STUDIO_ROBOT (config.ROBOT_BACKEND): remote (default on develop-g1-pc) or local."""
+    """The backend chosen by MOTION_STUDIO_ROBOT (config.ROBOT_BACKEND): remote (the default) or local."""
     backend = (backend or config.ROBOT_BACKEND or "local").lower()
     if backend == "local":
         return LocalRunner(on_line, on_state=on_state)

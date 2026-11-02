@@ -92,9 +92,14 @@ def test_channels_are_separate(srv):
     c.close()
 
 
-@pytest.mark.parametrize("path", ["/nope/edit", "/arm/edit", "/wb/x", "/wb/edit/x", "/wb/edit/", "/wb/edit?x=1", "//wb/edit"])
+@pytest.mark.parametrize("path", ["/nope/edit", "/arm/edit", "/wb/x", "/wb/edit/x", "/wb/edit/", "/wb/edit?x=1"])
 def test_unknown_channel_paths(srv, path):
     assert _post(srv, path, {"op": "undo"}) == 404
+
+
+def test_double_slash_is_not_a_channel(srv):
+    """Checked on the router: http.server itself collapses a leading // on newer Pythons."""
+    assert srv._route("//wb/edit", "edit") is None and srv._route("//wb/events", "events") is None
 
 
 def test_iframe_mode(srv):

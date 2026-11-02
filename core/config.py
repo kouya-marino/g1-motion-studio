@@ -191,7 +191,7 @@ ARM_SERVER_UNIT = "g1-armserver"       # must be stopped while the player runs (
 # local  = player.py as a process next to the editor (the editor runs on G1; the default, as before).
 # remote = the editor runs on a PC and talks over Wi-Fi to g1_agent.py on G1, which runs player.py
 #          there (all of the player's checks stay on G1). See README "Remote mode".
-ROBOT_BACKEND = os.environ.get("MOTION_STUDIO_ROBOT", "remote").strip().lower()   # develop-g1-pc: PC + G1 agent
+ROBOT_BACKEND = os.environ.get("MOTION_STUDIO_ROBOT", "remote").strip().lower()   # default: editor on the PC + G1 agent
 AGENT_URL = os.environ.get("MOTION_STUDIO_AGENT", "http://192.168.100.99:8090").strip()
 # g1_stack root, set by g1_stack/env.sh (G1). Never guessed from where this repo sits: "" when unset
 # (a PC), and whatever needs it says so (agent token, E-STOP file, grasp export folder).
