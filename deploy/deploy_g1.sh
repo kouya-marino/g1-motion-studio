@@ -31,14 +31,14 @@ running=$(ssh "$HOST" "pgrep -af 'player\.py|g1_agent\.py' | grep -v pgrep || tr
 [ -z "$running" ] || die "robot programs running on G1, stop them first:"$'\n'"$running"
 
 stage="$(mktemp -d)"; trap 'rm -rf "$stage"' EXIT
-git archive HEAD "${CODE[@]}" sequences | tar -x -C "$stage"
+git archive HEAD "${CODE[@]}" sequences run_robot.sh | tar -x -C "$stage"
 cat > "$stage/DEPLOYED" <<EOF
 Motion Studio, robot side. A deployed snapshot: do not edit here, change the repo and deploy again.
 commit:   $commit
 branch:   $branch
 subject:  $(git log -1 --format=%s)
 deployed: $(date -Iseconds) by $(git config user.email)
-run:      source $ENV_SH && cd $DIR && python g1/g1_agent.py
+run:      cd $DIR && ./run_robot.sh        (status | attach | stop)
 EOF
 
 old=$(ssh "$HOST" "if [ -d '$DIR/.git' ]; then echo repo; elif [ -f '$DIR/DEPLOYED' ]; then sed -n 's/^commit: *//p' '$DIR/DEPLOYED'; elif [ -e '$DIR' ]; then echo other; fi")
@@ -55,7 +55,7 @@ esac
 ssh "$HOST" "mkdir -p '$DIR'"
 for d in "${CODE[@]}"; do rsync -a --delete "$stage/$d/" "$HOST:$DIR/$d/"; done
 rsync -a "$stage/sequences/" "$HOST:$DIR/sequences/"
-rsync -a "$stage/DEPLOYED" "$HOST:$DIR/DEPLOYED"
+rsync -a "$stage/DEPLOYED" "$stage/run_robot.sh" "$HOST:$DIR/"
 
 ssh "$HOST" "source '$ENV_SH' >/dev/null 2>&1 && cd '$DIR' && python -c 'from g1 import player, g1_agent, robot_runner, hands_test; from core import collision; import third_party.inspire_hand.hand' && python g1/player.py --help >/dev/null" \
   || die "deployed, but the robot code does not import on G1: check before using it"

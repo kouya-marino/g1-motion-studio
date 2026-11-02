@@ -56,9 +56,10 @@ defaults to `remote`). `MOTION_STUDIO_ROBOT=local` runs the editor and the playe
    git-ignored. How to make it: `secrets/README.md`.
 
 **Every session**
-1. G1: `tmux new -s agent` → `source ~/Workspace/prashant/g1_stack/env.sh && cd
-   ~/Workspace/prashant/g1_stack/apps/g1-motion-studio && python g1/g1_agent.py`.
-2. PC: `python studio/editor.py`, open http://localhost:8080; the Robot tab shows the connection to G1.
+1. G1: `cd ~/Workspace/prashant/g1_stack/apps/g1-motion-studio && ./run_robot.sh` (the agent in tmux;
+   `./run_robot.sh status | attach | stop`).
+2. PC: `./run_ui.sh`: the editor on http://localhost:8080 and the slide-grasp simulator on http://localhost:8088
+   (`--editor` or `--sim` for one of them; Ctrl+C stops both). The Robot tab shows the connection to G1.
 
 Details: *Running on a PC* and *Remote mode* below.
 
