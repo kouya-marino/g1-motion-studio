@@ -87,8 +87,9 @@ On another G1 (Jetson, Ubuntu 20.04, Python >= 3.8), set up the robot side once:
    `git clone https://github.com/unitreerobotics/unitree_sdk2_python && cd unitree_sdk2_python &&
    CYCLONEDDS_HOME=... pip install -e .` (installs the `cyclonedds` Python binding, 0.10.2 on G1).
    Its README has the details and the G1 examples.
-3. **Python packages**: `pip install numpy "pin>=3.7" fastapi uvicorn websockets pyserial`
-   (G1: pinocchio 3.7.0, coal 3.0.1, numpy 1.24.4).
+3. **Python packages**: `pip install -r requirements-pc.txt fastapi uvicorn pyserial` (pinocchio 3.7.0 and
+   coal 3.0.1 with their libraries pinned, as on G1). On Python 3.8, pin 3.7.0 uses a 3.9-only type hint:
+   apply `patch -p1 -d "$(python -c 'import sysconfig; print(sysconfig.get_paths()["purelib"])')" < setup/pinocchio-3.7.0-py38.patch` once after installing (G1's g1_stack carries the same patch).
 4. **Code**: `deploy/deploy_g1.sh` from the PC (*Deploying to G1*). The robot model (`model/`) and the
    hand driver (`third_party/inspire_hand`) come with it; nothing else to download.
 5. **Hands**: Inspire RH56DFQ on USB serial; the default ports are G1's by-id names (`core/config.py`),
@@ -300,7 +301,8 @@ the hands driver or `systemctl` (only `g1/player.py` does, and it stays on G1). 
 through the G1 agent (*Remote mode*); without it the Robot tab just says "not connected".
 1. Code: clone this repo.
 2. Python: `python3 -m venv .venv && . .venv/bin/activate && pip install -r requirements-pc.txt`
-   (numpy, pinocchio + coal via the `pin` wheels, viser 1.1.1, yourdfpy 0.0.60, trimesh, websockets).
+   (numpy, pinocchio 3.7.0 + coal 3.0.1 via the `pin` wheels, viser 1.1.1, yourdfpy 0.0.60, trimesh,
+   websockets). Python 3.8 only: then `patch -p1 -d "$(python -c 'import sysconfig; print(sysconfig.get_paths()["purelib"])')" < setup/pinocchio-3.7.0-py38.patch`.
    - **Ubuntu**: as above.
    - **macOS**: as above; if `pin` does not install, use conda-forge: `conda install -c conda-forge
      pinocchio coal`, then `pip install viser==1.1.1 yourdfpy==0.0.60 trimesh websockets`.
@@ -468,6 +470,7 @@ from; null if never saved) and `exported` (time). It is written to a temporary f
 | CycloneDDS + Python binding | [eclipse-cyclonedds](https://github.com/eclipse-cyclonedds) | EPL-2.0 or EDL-1.0 | under `unitree_sdk2py` |
 | Inspire hand driver | humanoid-g1 `inspire_hand/`, commit `e3154c2` | none stated | copied unchanged into `third_party/inspire_hand` (`third_party/README.md`) |
 | Arm-server idle pose and waist gains | humanoid-g1 `upper_body/arm_positions.py` (IdlePosition), `arm_control_3.py` | none stated | `Q_REST`, `ARM_SERVER_IDLE`, `WAIST_KP`/`WAIST_KD` in `core/config.py` |
+| `setup/pinocchio-3.7.0-py38.patch` | a 3-line change to pinocchio 3.7.0's `shortcuts.py` type hints, as in G1's g1_stack | BSD-2-Clause (pinocchio) | lets pin 3.7.0 import on Python 3.8 |
 | Pinocchio, coal | [stack-of-tasks/pinocchio](https://github.com/stack-of-tasks/pinocchio), [coal-library/coal](https://github.com/coal-library/coal) | BSD-2-Clause, BSD | kinematics, IK, centre of mass, collision |
 | viser, yourdfpy, trimesh | [nerfstudio-project/viser](https://github.com/nerfstudio-project/viser), [clemense/yourdfpy](https://github.com/clemense/yourdfpy), [mikedh/trimesh](https://github.com/mikedh/trimesh) | Apache-2.0, MIT, MIT | the editor's 3D view, URDF and mesh loading |
 | FastAPI, uvicorn, websockets | fastapi, encode/uvicorn, python-websockets | MIT, BSD-3-Clause, BSD-3-Clause | the G1 agent and the editor's link to it |

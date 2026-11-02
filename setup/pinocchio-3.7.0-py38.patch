@@ -1,0 +1,29 @@
+--- a/cmeel.prefix/lib/python3.8/site-packages/pinocchio/shortcuts.py
++++ b/cmeel.prefix/lib/python3.8/site-packages/pinocchio/shortcuts.py
+@@ -13,7 +13,7 @@
+ 
+ def buildModelsFromUrdf(
+     filename, *args, **kwargs
+-) -> tuple[pin.Model, pin.GeometryModel, pin.GeometryModel]:
++) -> tuple:
+     """Parse the URDF file given in input and return a Pinocchio Model followed by corresponding GeometryModels of types specified by geometry_types, in the same order as listed.
+     Arguments:
+         - filename - name of the urdf file to load
+@@ -71,7 +71,7 @@
+     meshLoader=None,
+     geometry_types=None,
+     mimic=False,
+-) -> tuple[pin.Model, pin.GeometryModel, pin.GeometryModel]:
++) -> tuple:
+     if geometry_types is None:
+         geometry_types = [pin.GeometryType.COLLISION, pin.GeometryType.VISUAL]
+ 
+@@ -127,7 +127,7 @@
+ 
+ def buildModelsFromSdf(
+     filename, *args, **kwargs
+-) -> tuple[pin.Model, pin.GeometryModel, pin.GeometryModel]:
++) -> tuple:
+     """Parse the Sdf file given in input and return a Pinocchio Model and a list of Constraint Models, followed by corresponding GeometryModels of types specified by geometry_types, in the same order as listed.
+     Arguments:
+         - filename - name of the urdf file to load

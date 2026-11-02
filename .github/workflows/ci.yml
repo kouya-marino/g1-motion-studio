@@ -22,8 +22,13 @@ jobs:
       - uses: actions/checkout@v4
       - name: Install
         run: |
+          apt-get update -qq && apt-get install -y -qq --no-install-recommends libgomp1 patch   # OpenMP for pinocchio
           pip install --no-cache-dir -r requirements-pc.txt
           pip install --no-cache-dir pytest httpx fastapi uvicorn pyserial
+          if python -c 'import sys; sys.exit(sys.version_info[:2] != (3, 8))'; then   # pin 3.7.0 on Python 3.8
+            patch -p1 -d "$(python -c 'import sysconfig; print(sysconfig.get_paths()["purelib"])')" < setup/pinocchio-3.7.0-py38.patch
+          fi
+          python -c 'import pinocchio, coal; print("pinocchio", pinocchio.__version__, "coal", coal.__version__)'
       - name: Test (no robot, no Unitree SDK)
         run: python -m pytest -q -p no:cacheprovider
 
