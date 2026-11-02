@@ -21,7 +21,8 @@ Sequences are JSON files in `sequences/` (dense joint trajectories, radians, pel
 | `studio/` | the editor, timeline, whole body, legs, balance, grasp export, motor temps, `web/` | PC only, never deployed to G1 |
 | `model/` | Unitree's `g1_description`: the two URDFs + the 61 meshes they use (31 MB, `model/README.md`) | both |
 | `third_party/` | `inspire_hand` (hand driver, copied from humanoid-g1; `third_party/README.md`) | G1 |
-| `sequences/`, `tests/` | saved arm sequences; tests (no hardware needed) | both |
+| `sequences/`, `tests/` | saved arm sequences; tests (no hardware needed) | both (tests: PC) |
+| `deploy/` | `deploy_g1.sh`: the robot side to G1 as a snapshot (*Deploying to G1*) | PC |
 
 `core/` never imports from `g1/` or `studio/`, and `g1/` never imports from `studio/`: the robot needs only
 `core/` + `g1/` + `model/` + `third_party/` + `sequences/`.
@@ -47,9 +48,8 @@ run `g1/g1_agent.py` (and the `g1/player.py` it starts) — you don't edit on G1
 | Needs | Python ≥ 3.8 + `requirements-pc.txt`, the token file. **No ROS, no Unitree SDK** | the g1_stack environment (as now) and the token file |
 
 **First-time setup**
-1. **PC**: copy this folder (with `.git`) from G1, `git checkout develop-g1-pc`, then *Running on a PC*
-   below (Python packages, robot model files).
-2. **G1**: in its copy, `git checkout develop-g1-pc` (the agent only exists on this branch).
+1. **PC**: this repo, then *Running on a PC* below (Python packages; the robot model is in `model/`).
+2. **G1**: `deploy/deploy_g1.sh` from the PC (see *Deploying to G1*).
 3. **Token** (on G1, once): `python3 -c 'import secrets; print(secrets.token_hex(32))' >
    ~/Workspace/prashant/g1_stack/config/motion_agent.token && chmod 600 ~/Workspace/prashant/g1_stack/config/motion_agent.token`;
    copy that file to the PC (keep it secret, `chmod 600`, never commit it; `*.token` is git-ignored) and set
@@ -64,8 +64,19 @@ Details: *Running on a PC* and *Remote mode* below.
 
 Code shared by both setups (editor, sequences, collision, player, whole body, …) is changed on
 **`develop-g1` first**, then merged into `develop-g1-pc` (`git checkout develop-g1-pc && git merge
---no-ff develop-g1`); PC/agent-only changes go to `develop-g1-pc` only. The repo has no remote: G1 and
-the PC are kept in step by copying the folder (with `.git`) or a remote added later.
+--no-ff develop-g1`); PC/agent-only changes go to `develop-g1-pc` only.
+
+## Deploying to G1
+G1 does not hold a repo: it gets a **snapshot** of the robot side (`core/ g1/ model/ third_party/ sequences/`)
+of the committed HEAD, plus a `DEPLOYED` file naming the commit. Edit only in the repo, then deploy again.
+```
+deploy/deploy_g1.sh --dry-run    # what would change on G1
+deploy/deploy_g1.sh              # deploy (G1_HOST / G1_DIR override the target)
+```
+It refuses with uncommitted changes, from a git identity outside `@robotg1.invalid`, or while `player.py` /
+`g1_agent.py` run on G1. Code folders are mirrored exactly; `sequences/` is only added to. The first deploy
+moves an old git checkout aside (`g1-motion-studio.repo-backup-<date>`). After a deploy that changes hand or
+arm handling, run `python g1/hands_test.py --side right` (and left) with someone watching before any Play.
 
 ## Setup (already done on G1)
 Everything runs in the g1_stack environment: `source ~/Workspace/prashant/g1_stack/env.sh`.
