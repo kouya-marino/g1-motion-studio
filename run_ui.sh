@@ -19,12 +19,13 @@ esac
 G1="${G1:-unitree@192.168.100.99}"
 say() { printf '\033[1m%s\033[0m\n' "$*"; }
 
-[ -x .venv/bin/python ] || { echo "no .venv: python3 -m venv .venv && .venv/bin/pip install -r requirements-pc.txt" >&2; exit 1; }
-PY=.venv/bin/python
+[ -f .venv/bin/activate ] || { echo "no .venv: python3 -m venv .venv && .venv/bin/pip install -r requirements-pc.txt" >&2; exit 1; }
+set +u; source .venv/bin/activate; set -u          # the editor's environment for everything started below
+say "environment: $(python --version 2>&1) in $VIRTUAL_ENV"
 [ -f secrets/motion_agent.token ] || echo "note: no secrets/motion_agent.token: robot actions will not connect (secrets/README.md)"
 
 if [ $sim -eq 1 ]; then
-  $PY -c "import matplotlib" 2>/dev/null || { echo "the simulator needs matplotlib: .venv/bin/pip install matplotlib" >&2; exit 1; }
+  python -c "import matplotlib" 2>/dev/null || { echo "the simulator needs matplotlib: pip install matplotlib (in .venv)" >&2; exit 1; }
   if [ -z "${G1SIM_HUMANOID_REPO:-}" ]; then
     if [ -d ../humanoid-g1/upper_body ]; then
       G1SIM_HUMANOID_REPO="$(cd ../humanoid-g1 && pwd)"
@@ -47,12 +48,12 @@ trap stop INT TERM EXIT
 
 if [ $editor -eq 1 ]; then
   say "editor     -> http://localhost:8080"
-  $PY studio/editor.py > >(sed -u 's/^/[editor] /') 2>&1 &
+  python studio/editor.py > >(sed -u 's/^/[editor] /') 2>&1 &
   pids+=($!)
 fi
 if [ $sim -eq 1 ]; then
   say "simulator  -> http://localhost:8088   (humanoid-g1: $G1SIM_HUMANOID_REPO)"
-  $PY studio/slide_grasp/app.py > >(sed -u 's/^/[sim] /') 2>&1 &
+  python studio/slide_grasp/app.py > >(sed -u 's/^/[sim] /') 2>&1 &
   pids+=($!)
 fi
 say "Ctrl+C stops everything."
