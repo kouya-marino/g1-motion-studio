@@ -14,8 +14,8 @@ import pytest
 import uvicorn
 from websockets.sync.client import connect
 
-import g1_agent as ba
-import config
+from g1 import g1_agent as ba
+from core import config
 
 FAKE = os.path.join(os.path.dirname(__file__), "fake_player.py")
 TOKEN = "t" * 64
@@ -342,7 +342,19 @@ def test_estop_file_is_read_fail_safe(tmp_path):
     assert ba.estop_active(str(p)) is True                     # corrupt: latched
 
 
-def test_token_file_rules(tmp_path):
+def test_no_estop_file_configured_is_latched_and_refuses_to_start(tmp_path, monkeypatch):
+    """G1_STACK and ESTOP_STATE_FILE unset: never 'not latched' (a missing setting must not mean no E-STOP)."""
+    monkeypatch.setattr(ba.config, "ESTOP_STATE_FILE", "")
+    assert ba.estop_active() is True
+    p = tmp_path / "motion_agent.token"
+    p.write_text(TOKEN + "\n")
+    os.chmod(p, 0o600)
+    with pytest.raises(SystemExit, match="E-STOP"):
+        ba.main(["--token-file", str(p)])
+
+
+def test_token_file_rules(tmp_path, monkeypatch):
+    monkeypatch.setattr(ba.config, "ESTOP_STATE_FILE", str(tmp_path / "estop.json"))   # past the E-STOP check
     p = tmp_path / "motion_agent.token"
     with pytest.raises(SystemExit, match="no token file"):
         ba.load_token(str(p))

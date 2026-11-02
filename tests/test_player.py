@@ -6,12 +6,12 @@ import os
 import numpy as np
 import pytest
 
-import collision
-import config
-import player
-import sequence as sq
+from core import collision
+from core import config
+from g1 import player
+from core import sequence as sq
 
-EXAMPLE = os.path.join(config.HERE, "sequences", "example_pick.json")
+EXAMPLE = os.path.join(config.ROOT, "sequences", "example_pick.json")
 
 
 class Clock:
@@ -152,7 +152,7 @@ def test_transitions_are_collision_checked(seq):
     cc = collision.CollisionChecker()
     clear = player.transition_problems(seq, {s: np.array(config.HOME[s]) for s in config.SIDES}, cc)
     assert clear == []
-    import g1_core as gc
+    from core import g1_core as gc
     import pinocchio as pin
     a = gc.G1Arms()["right"]
     q_in, _ = a.solve(pin.SE3(a.fk(a.q_rest).rotation, np.array([0.05, 0.0, 0.25])), a.q_rest, position_only=True)
@@ -398,10 +398,10 @@ def test_arm_lock_is_exclusive(tmp_path):
             player.acquire_arm_lock(path)                  # second fd, same process: refused
         import subprocess
         import sys
-        code = ("import sys, player\n"
+        code = ("import sys\nfrom g1 import player\n"
                 "try:\n    player.acquire_arm_lock(sys.argv[1])\nexcept player.Abort as e:\n"
                 "    print(e); sys.exit(3)\n")
-        r = subprocess.run([sys.executable, "-c", code, path], cwd=config.HERE, capture_output=True, text=True)
+        r = subprocess.run([sys.executable, "-c", code, path], cwd=config.ROOT, capture_output=True, text=True)
         assert r.returncode == 3 and "another player" in r.stdout
     finally:
         os.close(fd)

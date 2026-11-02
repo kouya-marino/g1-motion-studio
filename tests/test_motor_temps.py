@@ -8,14 +8,14 @@ from types import SimpleNamespace
 import numpy as np
 import pytest
 
-import config
-import editor
-import motor_temps as mt
-import player
-import sequence as sq
+from core import config
+from studio import editor
+from studio import motor_temps as mt
+from g1 import player
+from core import sequence as sq
 from test_player import Clock, FakeIO, _measured
 
-EXAMPLE = os.path.join(config.HERE, "sequences", "example_pick.json")
+EXAMPLE = os.path.join(config.ROOT, "sequences", "example_pick.json")
 
 
 def fake_lowstate(temps=None, vol=43.0, errors=None):

@@ -3,9 +3,9 @@ import numpy as np
 import pinocchio as pin
 import pytest
 
-import config
-import g1_core as gc
-import legs as lg
+from core import config
+from core import g1_core as gc
+from studio import legs as lg
 
 
 @pytest.fixture(scope="module")

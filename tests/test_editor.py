@@ -6,10 +6,10 @@ import numpy as np
 import pinocchio as pin
 import pytest
 
-import config
-import editor
-import sequence as sq
-import timeline as tlm
+from core import config
+from studio import editor
+from core import sequence as sq
+from studio import timeline as tlm
 
 OPEN = {s: 1.0 for s in config.SIDES}
 # right arm raised from the side; left arm stays at the default home

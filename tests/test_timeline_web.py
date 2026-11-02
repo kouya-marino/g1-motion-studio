@@ -7,7 +7,7 @@ import time
 
 import pytest
 
-from timeline_web import TimelineServer
+from studio.timeline_web import TimelineServer
 
 STATE = {"total": 3.0, "selected": "a1", "grid": 0.1, "min": 0.2,
          "lanes": {"right": [{"id": "a1", "name": "reach", "kind": "pose",

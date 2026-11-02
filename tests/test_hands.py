@@ -1,8 +1,8 @@
 """hands.py with a fake driver: angle mapping, rate-limited background writes, no hardware."""
 import time
 
-import config
-import hands
+from core import config
+from core import hands
 
 
 class FakeHand:
@@ -53,3 +53,16 @@ def test_only_requested_side():
     time.sleep(0.1)
     h.close()
     assert len(FakeHand.instances) == 1 and FakeHand.instances[0].writes[-1] == hands.angles_for(0.2)
+
+
+def test_default_ports_are_g1s_by_id_names():
+    """G1's FTDI adapter (g1_stack/config/humanoid-g1.env, verified 2026-10-26): if01 = RIGHT, if02 = LEFT.
+    ttyUSB numbers can swap after a replug, so the defaults are the stable by-id names."""
+    import subprocess
+    import sys
+    code = "from core import config; print(config.LEFT_HAND_PORT); print(config.RIGHT_HAND_PORT)"
+    env = {k: v for k, v in __import__("os").environ.items() if k not in ("LEFT_HAND_PORT", "RIGHT_HAND_PORT")}
+    out = subprocess.run([sys.executable, "-c", code], cwd=config.ROOT, env=env, capture_output=True, text=True,
+                         check=True).stdout.split()
+    by_id = "/dev/serial/by-id/usb-FTDI_USB__-__Serial_Converter_FTANPV60-if0{}-port0"
+    assert out == [by_id.format(2), by_id.format(1)]

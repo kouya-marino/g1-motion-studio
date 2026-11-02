@@ -12,10 +12,10 @@ from types import SimpleNamespace
 import numpy as np
 import pytest
 
-import g1_agent as ba
-import config
-import editor
-import robot_runner as rr
+from g1 import g1_agent as ba
+from core import config
+from studio import editor
+from g1 import robot_runner as rr
 from test_g1_agent import FAKE, TOKEN, Served, _wait
 
 OPEN = {s: 1.0 for s in config.SIDES}
@@ -258,10 +258,10 @@ def test_editor_flow_on_the_agent(app, tmp_path):
 
 def test_editor_imports_and_builds_without_sdk_or_systemctl(tmp_path):
     """On a PC: no unitree_sdk2py, no systemctl on PATH, the model from MOTION_STUDIO_MODEL_DIR."""
-    model = os.path.realpath(os.path.join(HERE, "robot", "meshes", ".."))
+    model = os.path.realpath(os.path.join(HERE, "model", "meshes", ".."))
     code = ("import sys; sys.modules['unitree_sdk2py'] = None\n"
             "import shutil; assert shutil.which('systemctl') is None\n"
-            "import config, editor, wholebody, robot_runner\n"
+            "from core import config\nfrom studio import editor, wholebody\nfrom g1 import robot_runner\n"
             f"assert config.URDF_PATH.startswith({model!r}), config.URDF_PATH\n"
             "st = editor.Studio()\n"
             "r = robot_runner.make_runner(print, backend='remote'); r.close()\n"

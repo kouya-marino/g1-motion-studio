@@ -5,9 +5,9 @@ import numpy as np
 import pinocchio as pin
 import pytest
 
-import collision
-import config
-import g1_core as gc
+from core import collision
+from core import config
+from core import g1_core as gc
 
 
 @pytest.fixture(scope="module")

@@ -9,10 +9,10 @@ import time
 import numpy as np
 import pytest
 
-import wholebody as wb
+from studio import wholebody as wb
 from test_wholebody_arms import ARMS, squat
 from test_wholebody_points import points_panel
-from timeline_web import TimelineServer
+from studio.timeline_web import TimelineServer
 
 
 @pytest.fixture(scope="module")

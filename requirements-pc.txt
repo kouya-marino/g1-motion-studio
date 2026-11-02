@@ -1,5 +1,5 @@
 # Motion Studio editor on a PC (Ubuntu, macOS, Windows via WSL), remote mode. Python >= 3.8.
-# No Unitree SDK, no hands driver: the robot side is g1_agent.py on G1.
+# No Unitree SDK, no hands driver: the robot side is g1/g1_agent.py on G1.
 #   python -m venv .venv && . .venv/bin/activate && pip install -r requirements-pc.txt
 # macOS: if the pin wheel does not install, use conda-forge instead: conda install -c conda-forge pinocchio coal
 numpy

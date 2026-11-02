@@ -6,12 +6,12 @@ import os
 import numpy as np
 import pytest
 
-import collision
-import config
-import legs as lg
-import scene as scn
-import sequence as sq
-import wholebody as wb
+from core import collision
+from core import config
+from studio import legs as lg
+from core import scene as scn
+from core import sequence as sq
+from studio import wholebody as wb
 
 
 @pytest.fixture(scope="module")
@@ -223,7 +223,7 @@ def test_bad_files_refused(studio, tmp_path):
 def test_whole_body_file_cannot_be_played(studio, checker, monkeypatch, tmp_path):
     """sequence.validate_sequence (player.py, the arm editor, grasp export) refuses a whole-body file; saving
     one writes nothing into sequences/ and the arm files there still validate."""
-    seq_dir = os.path.join(config.HERE, "sequences")
+    seq_dir = os.path.join(config.ROOT, "sequences")
     before = {f: os.path.getmtime(os.path.join(seq_dir, f)) for f in os.listdir(seq_dir)}
     studio.add("down", 2.5, pose(checker, "Half squat"))
     path = studio.save("squat")

@@ -10,14 +10,14 @@ import numpy as np
 import pinocchio as pin
 import pytest
 
-import balance
-import collision
-import config
-import editor
-import fingers
-import g1_core as gc
-import scene as scn
-import sequence as sq
+from studio import balance
+from core import collision
+from core import config
+from studio import editor
+from core import fingers
+from core import g1_core as gc
+from core import scene as scn
+from core import sequence as sq
 
 pytestmark = pytest.mark.skipif(not config.HANDS_MODEL, reason="runs with the hand model (MOTION_STUDIO_HANDS=1)")
 
@@ -241,7 +241,7 @@ def test_check_traj_follows_the_hand_values(cc):
 def test_saved_sequences_still_load_and_validate(cc, capsys):
     """Every file in sequences/ validates; its collisions with the hand model are reported, never changed."""
     report = []
-    for path in sorted(glob.glob(os.path.join(config.HERE, "sequences", "*.json"))):
+    for path in sorted(glob.glob(os.path.join(config.ROOT, "sequences", "*.json"))):
         before = open(path, "rb").read()
         seq = sq.validate_sequence(path)
         problems = sq.safety_problems(seq, cc)
@@ -258,7 +258,7 @@ def test_studio_loads_saved_sequences(cc, tmp_path, monkeypatch):
     Known (2026-10-28): test_both_arm ends with the left thumb 3 cm inside the right palm (hands stacked
     11 cm apart; the old capsules passed with 2 cm)."""
     import shutil
-    for path in glob.glob(os.path.join(config.HERE, "sequences", "*.json")):
+    for path in glob.glob(os.path.join(config.ROOT, "sequences", "*.json")):
         shutil.copy(path, tmp_path)
     monkeypatch.setattr(config, "SEQUENCE_DIR", str(tmp_path))
     st = editor.Studio(gc.G1Arms(), cc)
@@ -282,13 +282,13 @@ def test_studio_loads_saved_sequences(cc, tmp_path, monkeypatch):
 
 def test_env_switch_restores_the_handless_model():
     code = ("import warnings; warnings.filterwarnings('ignore');"
-            "import config, collision, g1_core as gc, balance;"
+            "from core import config, collision, g1_core as gc; from studio import balance;"
             "cc = collision.CollisionChecker();"
-            "print(config.HANDS_MODEL, config.URDF_PATH.endswith('g1_29dof.urdf'), cc.model.nq,"
+            "print(config.HANDS_MODEL, config.URDF_PATH.endswith('g1_29dof_rev_1_0.urdf'), cc.model.nq,"
             " sorted(cc._name(g) for s in config.SIDES for g in cc.hand_parts[s]), cc.fingers.present,"
             " round(balance.Balance(cc.model, cc.geom).mass, 3))")
     env = dict(os.environ, MOTION_STUDIO_HANDS="0")
-    out = subprocess.run([sys.executable, "-c", code], cwd=config.HERE, env=env, capture_output=True,
+    out = subprocess.run([sys.executable, "-c", code], cwd=config.ROOT, env=env, capture_output=True,
                          text=True, timeout=120)
     assert out.returncode == 0, out.stderr
     assert out.stdout.strip() == "False True 29 ['left_inspire_hand', 'right_inspire_hand'] False 29.527"

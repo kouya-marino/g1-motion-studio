@@ -7,11 +7,11 @@ import numpy as np
 import pinocchio as pin
 import pytest
 
-import collision
-import config
-import editor
-import g1_core as gc
-import scene as scn
+from core import collision
+from core import config
+from studio import editor
+from core import g1_core as gc
+from core import scene as scn
 
 OPEN = {s: 1.0 for s in config.SIDES}
 

@@ -6,8 +6,8 @@ import os
 import numpy as np
 import pytest
 
-import config
-import wholebody as wb
+from core import config
+from studio import wholebody as wb
 from test_wholebody_arms import ARMS, Ctl, bare_panel, squat
 
 

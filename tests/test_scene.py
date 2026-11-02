@@ -9,17 +9,17 @@ import numpy as np
 import pinocchio as pin
 import pytest
 
-import collision
-import config
-import editor
-import g1_core as gc
-import grasp_export as gx
-import scene as scn
-import sequence as sq
+from core import collision
+from core import config
+from studio import editor
+from core import g1_core as gc
+from studio import grasp_export as gx
+from core import scene as scn
+from core import sequence as sq
 
 HOME = {s: np.array(config.HOME[s]) for s in config.SIDES}
 OPEN = {s: 1.0 for s in config.SIDES}
-EXAMPLE = os.path.join(config.HERE, "sequences", "example_pick.json")
+EXAMPLE = os.path.join(config.ROOT, "sequences", "example_pick.json")
 
 
 @pytest.fixture(scope="module")

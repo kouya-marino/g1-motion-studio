@@ -5,9 +5,9 @@ import json
 import numpy as np
 import pytest
 
-import config
-import g1_core as gc
-import sequence as sq
+from core import config
+from core import g1_core as gc
+from core import sequence as sq
 
 REST = {s: np.array(config.Q_REST[s]) for s in config.SIDES}
 HOME = {s: np.zeros(7) for s in config.SIDES}
@@ -120,8 +120,8 @@ def test_limit_tolerance():
 
 def test_hand_edited_old_file_beyond_the_limits_is_refused(tmp_path):
     """An old or hand-edited file passes the format checks; the player's preflight still refuses it."""
-    import collision
-    import player
+    from core import collision
+    from g1 import player
     seq = _example()
     lo, _ = sq.arm_limits()["left"]
     seq["steps"][0]["traj"]["left"][5][1] = float(lo[1] - 0.3)   # shoulder roll into the body, mid-step
@@ -136,5 +136,5 @@ def test_hand_edited_old_file_beyond_the_limits_is_refused(tmp_path):
 def test_shipped_sequences_are_within_the_limits():
     import glob
     import os
-    for path in glob.glob(os.path.join(config.HERE, "sequences", "*.json")):
+    for path in glob.glob(os.path.join(config.ROOT, "sequences", "*.json")):
         assert sq.limit_problems(sq.validate_sequence(path)) == [], path

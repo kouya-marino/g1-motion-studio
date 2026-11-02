@@ -7,11 +7,11 @@ import numpy as np
 import pinocchio as pin
 import pytest
 
-import config
-import editor
-import g1_core as gc
-import legs as lg
-import wholebody as wb
+from core import config
+from studio import editor
+from core import g1_core as gc
+from studio import legs as lg
+from studio import wholebody as wb
 
 ARMS = {"left": np.array([-0.4, 0.3, 0, 0.8, 0, 0, 0]), "right": np.array([-0.4, -0.3, 0, 0.8, 0, 0, 0])}
 

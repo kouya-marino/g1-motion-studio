@@ -10,10 +10,10 @@ from types import SimpleNamespace
 import numpy as np
 import pytest
 
-import config
-import editor
-import player
-import sequence as sq
+from core import config
+from studio import editor
+from g1 import player
+from core import sequence as sq
 
 FAKE = os.path.join(os.path.dirname(__file__), "fake_player.py")
 OPEN = {s: 1.0 for s in config.SIDES}

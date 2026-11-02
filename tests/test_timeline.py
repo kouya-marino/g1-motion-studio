@@ -6,12 +6,12 @@ import os
 import numpy as np
 import pytest
 
-import collision
-import config
-import g1_core as gc
-import sequence as sq
-import timeline as tlm
-from timeline import Block, StepError, Timeline
+from core import collision
+from core import config
+from core import g1_core as gc
+from core import sequence as sq
+from studio import timeline as tlm
+from studio.timeline import Block, StepError, Timeline
 
 HOME = {s: np.array(config.HOME[s], dtype=float) for s in config.SIDES}
 REACH = {"right": np.array([-0.6, -0.3, 0.0, 0.8, 0.0, 0.0, 0.0]),
@@ -138,7 +138,7 @@ def test_find_missing_and_copy():
     assert tlm.snap(0.25) == pytest.approx(0.3) and tlm.snap(0.35) == pytest.approx(0.4)
 
 
-OLD_FILES = sorted(p for p in glob.glob(os.path.join(config.HERE, "sequences", "*.json"))
+OLD_FILES = sorted(p for p in glob.glob(os.path.join(config.ROOT, "sequences", "*.json"))
                    if not os.path.basename(p).startswith("."))
 
 

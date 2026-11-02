@@ -5,7 +5,7 @@ import time
 
 import pytest
 
-import editor
+from studio import editor
 
 FAKE = os.path.join(os.path.dirname(__file__), "fake_player.py")
 

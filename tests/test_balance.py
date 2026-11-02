@@ -2,9 +2,9 @@
 import numpy as np
 import pytest
 
-import balance
-import collision
-import config
+from studio import balance
+from core import collision
+from core import config
 
 
 @pytest.fixture(scope="module")

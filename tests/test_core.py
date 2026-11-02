@@ -3,8 +3,8 @@ import numpy as np
 import pinocchio as pin
 import pytest
 
-import config
-import g1_core as gc
+from core import config
+from core import g1_core as gc
 
 
 @pytest.fixture(scope="module")

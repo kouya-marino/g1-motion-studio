@@ -9,13 +9,13 @@ import numpy as np
 import pinocchio as pin
 import pytest
 
-import collision
-import config
-import editor
-import g1_core as gc
-import grasp_export as gx
-import scene as scn
-import sequence as sq
+from core import collision
+from core import config
+from studio import editor
+from core import g1_core as gc
+from studio import grasp_export as gx
+from core import scene as scn
+from core import sequence as sq
 
 HOME = {s: np.array(config.HOME[s]) for s in config.SIDES}
 # pre-grasp and approach end poses of G1's recorded bottle approaches (2026-10-28)
@@ -287,7 +287,8 @@ def test_directory_from_environment(tmp_path, monkeypatch):
     monkeypatch.delenv("GRASP_SEQUENCE_DIR")
     assert gx.grasp_dir() == str(tmp_path / "stack" / "assets" / "grasp_sequences")
     monkeypatch.delenv("G1_STACK")
-    assert gx.grasp_dir() == os.path.normpath(os.path.join(config.HERE, "..", "..", "assets", "grasp_sequences"))
+    with pytest.raises(gx.GraspExportError, match="G1_STACK"):
+        gx.grasp_dir()                                # never guessed from where the repo sits
 
 
 # ── editor (Studio, no GUI) ──
