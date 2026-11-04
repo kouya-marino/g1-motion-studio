@@ -18,7 +18,7 @@ Sequences are JSON files in `sequences/` (dense joint trajectories, radians, pel
 |---|---|---|
 | `core/` | config, robot model (`g1_core`, `fingers`), scene, sequence format + checks, collision, hand mapping | PC **and** G1 |
 | `g1/` | `player.py` (the only program that commands the arms), `g1_agent.py`, `robot_runner.py`, `hands_test.py` | G1 (the PC uses `robot_runner`) |
-| `studio/` | the editor, timeline, whole body, legs, balance, grasp export, motor temps, `web/` | PC only, never deployed to G1 |
+| `studio/` | the editor, timeline, whole body, legs, balance, grasp export, motor temps, `web/`, the Slide grasp tab and its simulator (`slide_grasp/`), EN \| JP (`i18n.py`, `ja_catalog.py`) | PC only, never deployed to G1 |
 | `model/` | Unitree's `g1_description`: the two URDFs + the 61 meshes they use (31 MB, `model/README.md`) | both |
 | `third_party/` | `inspire_hand` (hand driver, copied from humanoid-g1; `third_party/README.md`) | G1 |
 | `sequences/`, `tests/` | saved arm sequences; tests (no hardware needed) | both (tests: PC) |
@@ -58,8 +58,8 @@ defaults to `remote`). `MOTION_STUDIO_ROBOT=local` runs the editor and the playe
 **Every session**
 1. G1: `cd ~/Workspace/prashant/g1_stack/apps/g1-motion-studio && ./run_robot.sh` (the agent in tmux;
    `./run_robot.sh status | attach | stop`).
-2. PC: `./run_ui.sh`: the editor on http://localhost:8080 and the slide-grasp simulator on http://localhost:8088
-   (`--editor` or `--sim` for one of them; Ctrl+C stops both). The Robot tab shows the connection to G1.
+2. PC: `./run_ui.sh`: the editor on http://localhost:8080 (Ctrl+C stops it; `--no-sim` skips the Slide grasp
+   tab's humanoid-g1 lookup). The Robot tab shows the connection to G1.
 
 Details: *Running on a PC* and *Remote mode* below.
 
@@ -271,6 +271,29 @@ How it is simulated (`studio/legs.py`, `studio/wholebody.py`):
   shin is not seen. Pairs already touching while standing (e.g. thigh vs pelvis) are never checked.
 - **Speed**: ~5 ms per frame on G1's Jetson (CoM + collision + floor + feet); a 10 s sequence is ~3 s to
   check, and unchanged moves are not checked again.
+
+## Slide grasp (simulation only)
+The **Slide grasp** tab simulates humanoid-g1's slide grasp on this PC with the arm server's own code; nothing
+here moves the robot. The calculation runs in a separate process (`studio/slide_grasp/worker.py`), so its
+stand-ins for pinocchio / pink / serial never touch the editor.
+1. **Record**: *Fetch new records from the robot* (reads the arm server's grasp records), pick one, *Load record*:
+   its bag, table and arguments fill the panel and it is calculated at once; the 3D view switches to the
+   simulation (*Show slide grasp in 3D*; off = the arm editor again).
+2. **Scene / Motion**: change values ([record] / [changed] / [assumed] after each), arm, raise_deg, start pose,
+   code version, time scale; tests: drag the blue waypoints, finger angles and forces, non-stop motion, the motion
+   after a missed grasp. *Calculate*.
+3. **Playback**: time slider, play / stop, the timing chart (plan vs the robot's record, finger angles and
+   forces, distance to the table), camera presets. **Result**: passes / refused (the robot's own reason), per stage
+   times and table distance. **Export summary** writes `studio/slide_grasp/out/brief_*`.
+
+Needs a humanoid-g1 checkout: `G1SIM_HUMANOID_REPO`, else `../humanoid-g1`, else G1's copy through `~/robot`
+(`run_ui.sh` mounts it), and matplotlib. Without them the tab says what is missing.
+
+## Language (EN | JP)
+The **EN | JP** switch at the top of the panel changes every label, hint, tab, option and fixed text at once
+(`studio/i18n.py`, Japanese in `studio/ja_catalog.py`, keyed by the English text). The code keeps working with
+the English values. `MOTION_STUDIO_LANG=ja` starts in Japanese. Text built at run time (some status lines, the
+pose and robot lines) is still English in JP mode.
 
 ## Playing from the editor (Robot panel)
 The editor can start `g1/player.py` for you; the player still does every check and ramp.
