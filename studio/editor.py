@@ -39,6 +39,8 @@ from core import scene as scn
 from core import sequence as sq
 from studio import timeline as tlm
 from studio import wholebody as wbm
+from studio import i18n
+from studio.slide_grasp_tab import SlideGraspPanel
 from g1.robot_runner import PLAYER, RUN_PREFIX, LocalRunner, RemoteRunner, make_runner  # noqa: F401
 from studio.timeline import StepError
 from studio.timeline_web import TimelineServer
@@ -744,6 +746,8 @@ class EditorApp:
         self.timeline_server.start()
 
         self.server = viser.ViserServer(host=host, port=port, label="G1 Motion Studio")
+        # EN | JP: every label, hint, option and text made through server.gui from here on follows the switch
+        self.lang = i18n.Language(self.server, os.environ.get("MOTION_STUDIO_LANG", "en"))
         # origin = pelvis, with axes; the floor grid and a height dimension at config.PELVIS_HEIGHT
         self.server.scene.add_frame("/origin", axes_length=0.1, axes_radius=0.004, origin_radius=0.012)
         self.server.scene.add_label("/origin/label", "origin (0,0,0) = pelvis", position=(0.0, 0.06, 0.03),
@@ -811,6 +815,7 @@ class EditorApp:
         self._table_syncing = False
         self._robot_view = False                 # 3D model shows the real robot (run or live view)
         self.wbp = WholeBodyPanel(self)          # Whole body tab (simulation only)
+        self.sgp = SlideGraspPanel(self)         # Slide grasp tab (humanoid-g1's slide grasp, simulated)
         self._build_gui()
         self._sync_table_ui()
         self._sync_target_ui()
@@ -864,7 +869,9 @@ class EditorApp:
     # ── GUI layout ──
     def _build_gui(self):
         g = self.server.gui
-        # always visible: what just happened, and STOP
+        # language first (top of the panel), then: what just happened, and STOP
+        self.lang_grp = g.add_button_group("Language", ["EN", "JP"])
+        self.lang_grp.on_click(lambda ev: self._on_language("ja" if ev.target.value == "JP" else "en"))
         self.status = g.add_markdown("**Status:** ready")             # wraps: long reasons stay readable
         self.stop_btn = g.add_button("STOP robot", color="red", hint="Releases the arms smoothly over 3 s")
         self.reset_grp = g.add_button_group("Reset", ["New sequence", "Arm to home", "View"])
@@ -994,6 +1001,8 @@ class EditorApp:
         # ── Whole body: legs, waist and arms, simulation only ──
         with tabs.add_tab("Whole body"):
             self.wbp.build(g)
+        with tabs.add_tab("Slide grasp"):
+            self.sgp.build(g)
 
         # ── Robot: play it on G1 ──
         with tabs.add_tab("Robot"):
@@ -1431,7 +1440,13 @@ class EditorApp:
     # ── helpers ──
     def _say(self, msg: str):
         self.status_text = msg
-        self.status.content = f"**Status:** {msg}"
+        self.status.content = i18n.Text(f"**Status:** {msg}", f"**状態：** {i18n.ja_of(msg)}")
+
+    def _on_language(self, lang: str) -> None:
+        """EN | JP: the panel switches at once (labels, hints, options, texts); generated texts are redrawn."""
+        self.lang.set(lang)
+        if getattr(self, "info_md", None) is not None:
+            self.info_md.content = self._info_text()
 
     def _guard(self, fn, ok_msg: Optional[str] = "ok"):
         if self._playing:
@@ -2518,6 +2533,7 @@ class EditorApp:
                 print("editor exiting: stopped the robot run (arms released smoothly)")
             self.runner.close()
             self.timeline_server.stop()
+            self.sgp.close()                # the simulator's worker process
 
 
 # ── Whole body tab (simulation only) ─────────────────────────────────────────────────────────────
@@ -2719,6 +2735,8 @@ class WholeBodyPanel:
             return
         self.view = on
         app = self.app
+        if on and getattr(app, "sgp", None) is not None and app.sgp.view:
+            app.sgp.set_view(False)              # one 3D view at a time
         self._syncing = True
         try:
             self.view_cb.value = on
