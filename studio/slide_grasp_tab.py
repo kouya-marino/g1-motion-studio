@@ -174,7 +174,7 @@ class SlideGraspPanel:
         with g.add_folder("5. Playback and timing chart"):
             g.add_markdown("**Red vertical line = now.** Move \"Time\": the line and the robot move together. Top: plan "
                            "(dark blue = arm moves, light blue = waits, orange = hand). Middle: the robot's record. "
-                           "Bottom: closest distance to the table (cm). Chart labels are in Japanese.")
+                           "Bottom: closest distance to the table (cm).")
             self.img = g.add_image(np.full((10, 10, 3), 255, np.uint8), format="jpeg", jpeg_quality=75)
             self.sl_t = g.add_slider("Time s", 0.0, 1.0, 0.02, 0.0)
             self.bt_play = g.add_button("Play / stop")

@@ -3,9 +3,39 @@
 Design, preview, save and replay upper-body motions (both 7-DOF arms + Inspire hands) on G1.
 You edit in a browser; the robot replays exactly what the preview showed.
 
+<p align="center">
+  <img src="media/slidegrasp.gif" width="900" alt="Slide grasp tab: a robot grasp record recalculated and replayed with its timing chart">
+  <br><em>Slide grasp: a robot grasp record loaded, recalculated with the arm server's own code and replayed with its timing chart</em>
+</p>
+
+### A quick tour
+
+| Build | Sequence |
+|---|---|
+| <img src="media/build.gif" width="440" alt="Build tab"> | <img src="media/sequence.gif" width="440" alt="Sequence tab"> |
+| Place the target on the table, **Plan pick**: the arm path is planned around the table | Two arm lanes on a timeline; **Play preview** shows the motion before the robot ever moves |
+| **Whole body** | **Robot** |
+| <img src="media/wholebody.gif" width="440" alt="Whole body tab"> | <img src="media/robot.gif" width="440" alt="Robot tab"> |
+| Legs, waist and arms in simulation: presets, keyframes, balance checked on every frame | **Dry run**, then **Play on robot**, live robot view, motor temperatures; **STOP** always on top |
+
+Videos (MP4): [Build](media/build.mp4) · [Sequence](media/sequence.mp4) · [Whole body](media/wholebody.mp4) ·
+[Slide grasp](media/slidegrasp.mp4) · [Robot](media/robot.mp4) · full-length recordings in
+[`media/full_recordings/`](media/full_recordings). The panel switches between English and Japanese (**EN | JP**, top).
+
+<details>
+<summary><b>Screenshots</b></summary>
+
+| | |
+|---|---|
+| <img src="media/build.png" width="440" alt="Build"> | <img src="media/sequence.png" width="440" alt="Sequence"> |
+| <img src="media/wholebody.png" width="440" alt="Whole body"> | <img src="media/slidegrasp.png" width="440" alt="Slide grasp"> |
+| <img src="media/robot.png" width="440" alt="Robot"> | <img src="media/charts/timing_chart_en.png" width="440" alt="Slide grasp timing chart"> |
+
+</details>
+
 | Program | What it does | Touches the robot? |
 |---|---|---|
-| `studio/editor.py` | 3D web editor on **http://192.168.100.99:8080** | never |
+| `studio/editor.py` | 3D web editor on the PC, **http://localhost:8080** (`./run_ui.sh`) | never |
 | `g1/player.py` | replays a saved sequence through `rt/arm_sdk` | yes (you run it) |
 | `g1/hands_test.py` | opens/closes one Inspire hand to confirm port and direction | hands only |
 | `g1/g1_agent.py` | on G1: runs `g1/player.py` for an editor on a PC (remote mode, port 8090) | through the player |

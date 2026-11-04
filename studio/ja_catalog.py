@@ -313,7 +313,7 @@ JA = {
     "The robot's calculation; result, motion and timing chart (the robot does not move)":
         "g1 と同じ計算をして、結果・動き・タイミングチャートを作る（ロボットは動かない）",
     "5. Playback and timing chart": "5. 再生とタイミングチャート",
-    "**Red vertical line = now.** Move \"Time\": the line and the robot move together. Top: plan (dark blue = arm moves, light blue = waits, orange = hand). Middle: the robot's record. Bottom: closest distance to the table (cm). Chart labels are in Japanese.":
+    "**Red vertical line = now.** Move \"Time\": the line and the robot move together. Top: plan (dark blue = arm moves, light blue = waits, orange = hand). Middle: the robot's record. Bottom: closest distance to the table (cm).":
         "**赤い縦線 = 今の時刻。** 「時刻」のつまみを動かすと、赤い線とロボットが一緒に動く。上の段：計算（予定）"
         "（濃い青 = 腕が動く、薄い青 = 止まって待つ、橙 = 手の開閉）。中の段：g1 の記録（実測）。下の段：テーブルとの一番近い距離（cm）。",
     "Time s": "時刻 s",
