@@ -192,7 +192,11 @@ ARM_SERVER_UNIT = "g1-armserver"       # must be stopped while the player runs (
 # remote = the editor runs on a PC and talks over Wi-Fi to g1_agent.py on G1, which runs player.py
 #          there (all of the player's checks stay on G1). See README "Remote mode".
 ROBOT_BACKEND = os.environ.get("MOTION_STUDIO_ROBOT", "remote").strip().lower()   # default: editor on the PC + G1 agent
-AGENT_URL = os.environ.get("MOTION_STUDIO_AGENT", "http://192.168.100.99:8090").strip()
+# G1's address on the Wi-Fi: the one place to change when it moves (run_ui.sh and deploy/deploy_g1.sh read
+# this line too). G1_HOST overrides it for one run: G1_HOST=192.168.2.50 ./run_ui.sh
+DEFAULT_G1_HOST = "192.168.2.207"
+G1_HOST = (os.environ.get("G1_HOST", "").strip() or DEFAULT_G1_HOST).split("@")[-1]
+AGENT_URL = os.environ.get("MOTION_STUDIO_AGENT", "").strip() or f"http://{G1_HOST}:8090"
 # g1_stack root, set by g1_stack/env.sh (G1). Never guessed from where this repo sits: "" when unset
 # (a PC), and whatever needs it says so (agent token, E-STOP file, grasp export folder).
 G1_STACK_DIR = os.environ.get("G1_STACK", "").strip()

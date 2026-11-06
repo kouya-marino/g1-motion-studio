@@ -127,7 +127,7 @@ On another G1 (Jetson, Ubuntu 20.04, Python >= 3.8), set up the robot side once:
 Run the tests on the PC: `python -m pytest` (no robot needed; `pytest` and `httpx` for the agent tests).
 
 ## Daily use
-1. **Edit:** `python studio/editor.py`, open http://192.168.100.99:8080. The panel: **Status** and **STOP robot** on top;
+1. **Edit:** `python studio/editor.py`, open http://192.168.2.207:8080. The panel: **Status** and **STOP robot** on top;
    tabs **Build** (target → Plan pick, Table, move the hand, Add move, Advanced: joint sliders, manual pick, editor
    pose as home), **Sequence** (timeline, lane sliders, preview, Undo/Redo, selected-block card; Home; File),
    **Whole body** (legs + waist + arms, simulation only; see "Whole body") and **Robot** (speed, dry run, play, live view; Settings; Info). Details below.
@@ -378,7 +378,8 @@ hand ports and when rt/lowstate was last seen):
 | Setting (environment) | Default | |
 |---|---|---|
 | `MOTION_STUDIO_ROBOT` | `remote` | `local` or `remote` |
-| `MOTION_STUDIO_AGENT` | `http://192.168.100.99:8090` | the agent on G1 (Wi-Fi IP) |
+| `G1_HOST` | `192.168.2.207` (`DEFAULT_G1_HOST` in `core/config.py`) | G1's Wi-Fi address, used by the editor, `run_ui.sh` and `deploy/deploy_g1.sh`; when G1 moves, change that one line |
+| `MOTION_STUDIO_AGENT` | `http://<G1_HOST>:8090` | the agent on G1 |
 | `MOTION_STUDIO_AGENT_TOKEN_FILE` | `secrets/motion_agent.token` | the shared token (PC and G1) |
 | `MOTION_STUDIO_MODEL_DIR` | `model/` | another g1_description folder (optional) |
 
@@ -388,7 +389,7 @@ copy it to the PC (`secrets/README.md`):
 ```
 cd ~/Workspace/prashant/g1_stack/apps/g1-motion-studio && mkdir -p secrets     # on G1
 python3 -c 'import secrets; print(secrets.token_hex(32))' > secrets/motion_agent.token && chmod 600 secrets/motion_agent.token
-scp unitree@192.168.100.99:Workspace/prashant/g1_stack/apps/g1-motion-studio/secrets/motion_agent.token secrets/   # on the PC
+scp unitree@192.168.2.207:Workspace/prashant/g1_stack/apps/g1-motion-studio/secrets/motion_agent.token secrets/   # on the PC
 chmod 600 secrets/motion_agent.token
 ```
 The agent refuses to start without the file, with a token shorter than 32 characters, or with a file others
@@ -421,7 +422,7 @@ speed, collision, start offset, g1-armserver, the arm lock, the sha256 of the co
   editor killed) → the agent sends the editor's STOP: the player releases the arms smoothly over 3 s. A web
   E-STOP latched during a run does the same. The player gets one SIGINT per run, however many STOPs come.
 - **STOP robot** in the editor = `POST /stop` (works without the stream too, e.g.
-  `curl -X POST -H "Authorization: Bearer $(cat TOKEN)" http://192.168.100.99:8090/stop`). If the agent
+  `curl -X POST -H "Authorization: Bearer $(cat TOKEN)" http://192.168.2.207:8090/stop`). If the agent
   cannot be reached, the editor closes the stream, so the heartbeat stop follows within 1 s.
 - Plain HTTP on the robot Wi-Fi: the token keeps other clients out, it is not encrypted.
 

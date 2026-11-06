@@ -6,7 +6,8 @@
 #   ./run_ui.sh --no-sim     # editor only: no humanoid-g1 lookup, no ~/robot mount
 #
 # The Slide grasp tab needs a humanoid-g1 checkout: G1SIM_HUMANOID_REPO, else ../humanoid-g1 next to this repo,
-# else G1's copy through the sshfs mount ~/robot (mounted here if needed). Without one the editor still starts
+# else G1's copy through the sshfs mount ~/robot (mounted here if needed). G1's address: DEFAULT_G1_HOST in
+# core/config.py, or G1_HOST=<ip> ./run_ui.sh. Without a humanoid-g1 checkout the editor still starts
 # and the tab says what is missing.
 set -euo pipefail
 cd "$(dirname "$0")"
@@ -14,9 +15,10 @@ cd "$(dirname "$0")"
 sim=1
 case "${1:-}" in
   --no-sim) sim=0 ;; "") ;;
-  -h|--help) sed -n '2,10p' "$0"; exit 0 ;; *) echo "unknown option $1" >&2; exit 2 ;;
+  -h|--help) sed -n '2,11p' "$0"; exit 0 ;; *) echo "unknown option $1" >&2; exit 2 ;;
 esac
-G1="${G1:-unitree@192.168.100.99}"
+G1_HOST="${G1_HOST:-$(sed -n 's/^DEFAULT_G1_HOST = "\(.*\)".*/\1/p' core/config.py)}"   # G1's address: core/config.py
+G1="${G1:-unitree@${G1_HOST#*@}}"
 say() { printf '\033[1m%s\033[0m\n' "$*"; }
 note() { printf 'note: %s\n' "$*"; }
 
