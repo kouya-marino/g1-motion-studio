@@ -12,3 +12,6 @@ studio/slide_grasp/sim/out/
 studio/slide_grasp/sim/_cache/
 # full-length screen recordings: the MP4s next to them are committed instead
 media/full_recordings/*.webm
+
+# run logs on the robot (./run_robot.sh log)
+logs/

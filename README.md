@@ -517,6 +517,13 @@ from; null if never saved) and `exported` (time). It is written to a temporary f
 - Collision: links up to two joints apart are not checked (they sit within 2 cm by design); nor the links of
   one hand against each other or a hand against its own forearm.
 
+## Measurements on the robot
+`./run_robot.sh log` starts the agent with run logs: every play writes each control tick (command, measured
+joints, weight) and the stop events to `logs/runs/` on the G1 (`g1/run_log.py`; off otherwise, and it never changes
+a run). `tools/run_report.py` turns them into tracking error and lag, STOP and Wi-Fi-loss timing and pick accuracy;
+`tools/check_sequence.py FILE` runs the player's checks on any PC. The session checklist and sheets:
+`docs/robot_session.md`.
+
 ## Third-party code and data
 | What | From | License | Used for |
 |---|---|---|---|

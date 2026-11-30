@@ -29,7 +29,7 @@ HOST="unitree@${G1_HOST#*@}"
 git diff --quiet && git diff --cached --quiet || die "uncommitted changes: commit first (only HEAD is deployed)"
 commit=$(git rev-parse HEAD); branch=$(git branch --show-current)
 ssh -o BatchMode=yes -o ConnectTimeout=8 "$HOST" true || die "cannot reach $HOST (see /ssh_G1)"
-running=$(ssh "$HOST" "pgrep -af 'player\.py|g1_agent\.py' | grep -v pgrep || true")
+running=$(ssh "$HOST" "pgrep -af 'player\.py|g1/[a-z0-9_]*agent\.py' | grep -v pgrep || true")
 [ -z "$running" ] || die "robot programs running on the G1, stop them first:"$'\n'"$running"
 
 stage="$(mktemp -d)"; trap 'rm -rf "$stage"' EXIT

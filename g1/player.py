@@ -16,6 +16,9 @@ RELEASE_RAMP_S holding the last command (finally, Ctrl+C, SIGTERM, abort).
 Timing: a control tick later than LOOP_LATE_SHIFT_S never catches up with a burst; the trajectory pauses
 (its schedule shifts) and goes on from the last command; later than LOOP_LATE_ABORT_S aborts (release).
 During a run stdout is written by a background thread (OutputWriter), so a slow reader cannot stall the loop.
+
+--log-dir DIR (or MOTION_STUDIO_RUN_LOG_DIR): every control tick (command, measured pose, weight) and the stop
+events go to DIR/run_*.npz, written after the release (g1/run_log.py). Off by default; it never changes a run.
 """
 if __package__ in (None, ""):   # run as a file (python g1/player.py): make the repo root importable
     import os as _os, sys as _sys
@@ -40,6 +43,7 @@ from core import config
 from core import g1_core as gc
 from core import scene
 from core import sequence as sq
+from g1.run_log import RunLog
 
 
 class Abort(RuntimeError):
@@ -290,8 +294,10 @@ def arm_server_active() -> bool:
 class Player:
     def __init__(self, io, hands=None, now: Callable[[], float] = time.perf_counter,
                  sleep: Callable[[float], None] = time.sleep, speed: float = 1.0, log=print,
-                 state_out: Optional[Callable[[dict], None]] = None):
+                 state_out: Optional[Callable[[dict], None]] = None, run_log: Optional[RunLog] = None):
         self.io, self.hands, self.now, self.sleep, self.log = io, hands, now, sleep, log
+        self.run_log = run_log                # per-tick log for measurements (None: off)
+        self.phase = "other"                  # what the ticks belong to (run_log.PHASES)
         self.state_out = state_out            # editor's live 3D view: measured pose ~30 Hz
         self._last_state_out = -1.0
         self.speed = speed
@@ -348,6 +354,8 @@ class Player:
         if hand is not None and self.hands is not None:
             self.hands.set(hand["left"], hand["right"])
             self.last_hand = {s: float(hand[s]) for s in config.SIDES}
+        if self.run_log is not None:
+            self.run_log.tick(self.phase, q, weight, st[1], self.last_hand)
 
     def _segment(self, duration: float, q_at: Callable[[float], Dict], w_at: Callable[[float], float],
                  hand_at=None, check=True):
@@ -393,6 +401,9 @@ class Player:
         if self.last_cmd is None:
             return
         w0, q = self.weight, self.last_cmd
+        self.phase = "release"
+        if self.run_log is not None:
+            self.run_log.event("release_start", f"weight {w0:.3f}")
         n = max(1, int(round(config.RELEASE_RAMP_S / self.dt)))
         t0 = self.now()
         for k in range(1, n + 1):
@@ -409,14 +420,26 @@ class Player:
             except Exception as e:                    # keep ramping; report once
                 self.log(f"release: write failed ({e})")
             self.weight = w0 * (1.0 - k / n)
+            if self.run_log is not None:
+                try:
+                    st = self.io.latest()
+                except Exception:
+                    st = None
+                self.run_log.tick("release", q, self.weight, st[1] if st else None, self.last_hand)
+        if self.run_log is not None:
+            self.run_log.event("release_end")
 
     def run(self, seq: dict, q_meas, back: bool = True, hold_end: float = 0.0):
         first = {s: np.array(seq["steps"][0]["traj"][s][0]) for s in config.SIDES}
+        self._mark("ramp_in")
         self.ramp_in(q_meas)
+        self._mark("move_to_start")
         self.move(q_meas, first, config.MOVE_TO_START_S)
         for i, step in enumerate(seq["steps"], start=1):
             self.log(f"step {i}/{len(seq['steps'])}: {step['name']}")
+            self._mark("step", f"{i} {step['name']}")
             self.play_step(step)
+        self._mark("hold")
         self.hold(1.0)
         if hold_end > 0:                       # Ctrl+C / STOP ends it early; the watchdogs stay on
             self.holding = True
@@ -424,7 +447,14 @@ class Player:
             self.hold(hold_end)
             self.log("hold time over: releasing")
         elif back:
+            self._mark("move_back")
             self.move(self.last_cmd, q_meas, config.MOVE_TO_START_S)
+        self._mark("other", "sequence done")
+
+    def _mark(self, phase: str, text: str = "") -> None:
+        self.phase = phase
+        if self.run_log is not None:
+            self.run_log.event(phase, text)
 
 
 # ── checks before anything moves ────────────────────────────────────────────────────────────────
@@ -500,6 +530,20 @@ def uses_hands(seq: dict) -> bool:
                for st in seq["steps"] for s in config.SIDES)
 
 
+def save_run_log(run_log: RunLog, args, code: int, player: "Player") -> Optional[str]:
+    """After the release: the run's ticks, events and what was played (the sequence file itself, since the
+    agent's run files are deleted later). Never raises."""
+    try:
+        with open(args.file, "rb") as f:
+            raw = f.read()
+        text, sha = raw.decode("utf-8", "replace"), hashlib.sha256(raw).hexdigest()
+    except Exception:
+        text, sha = "", None
+    return run_log.save(sequence_file=os.path.basename(args.file or ""), sequence_sha256=sha, sequence=text,
+                        speed=args.speed, no_return=args.no_return, hold_at_end=args.hold_at_end, exit_code=code,
+                        worst_overrun_s=player.worst_overrun, stalls=player.stalls)
+
+
 def main(argv=None) -> int:
     held = []                                  # lock fds: kept for the whole run, closed after the release
     try:
@@ -533,6 +577,9 @@ def _main(argv, held: list) -> int:
                     help="print the measured pose ~30 Hz until Ctrl+C (read-only; editor live view)")
     ap.add_argument("--stream-state", action="store_true",
                     help="while playing, print STATE lines (~30 Hz) for the editor's live 3D view")
+    ap.add_argument("--log-dir", metavar="DIR",
+                    help="write every control tick and the stop events to DIR/run_*.npz after the release "
+                         "(default: $MOTION_STUDIO_RUN_LOG_DIR; empty = off)")
     args = ap.parse_args(argv)
 
     if args.monitor:
@@ -622,13 +669,23 @@ def _main(argv, held: list) -> int:
     if not args.yes:
         input("Ready. Unitree remote in hand, 1 m clear around the arms. Press Enter to start (Ctrl+C aborts).")
 
+    run_log = None if args.dry_run else RunLog.from_args(args.log_dir)
+
     def on_term(signum, frame):
+        if run_log is not None:
+            run_log.event("sigterm")
         raise Abort("SIGTERM")
     signal.signal(signal.SIGTERM, on_term)
+    if run_log is not None:                    # the moment the editor's STOP arrives (SIGINT), for the stop timing
+        def on_int(signum, frame):
+            run_log.event("sigint")
+            raise KeyboardInterrupt
+        signal.signal(signal.SIGINT, on_int)
 
     # From here on stdout is written by a background thread: a slow reader can never stall the loop.
     out = OutputWriter()
-    player = Player(io, hands, speed=args.speed, log=out.say, state_out=out.state if args.stream_state else None)
+    player = Player(io, hands, speed=args.speed, log=out.say, state_out=out.state if args.stream_state else None,
+                    run_log=run_log)
     code = 0
     try:
         player.run(seq, q_meas, back=not args.no_return, hold_end=args.hold_at_end)
@@ -656,6 +713,8 @@ def _main(argv, held: list) -> int:
                 f"{config.LOOP_LATE_SHIFT_S * 1000:.0f} ms (worst {player.worst_stall * 1000:.0f} ms)")
         if player.overruns_5ms > 0.01 * config.CONTROL_HZ * total:
             out.say("frequent overruns: set CONTROL_HZ = 100 in config.py")
+        if run_log is not None:
+            out.say(f"run log: {save_run_log(run_log, args, code, player) or 'NOT written (' + str(run_log.error) + ')'}")
         out.close()
     return code
 

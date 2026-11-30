@@ -44,6 +44,7 @@ from typing import Callable, Dict, List, Optional
 from core import config
 from core.errors import StepError
 from g1.robot_runner import PLAYER, LocalRunner
+from g1.run_log import ENV_DIR
 
 VERSION = "1.0"
 AGENT_RUN_PREFIX = ".robot_run_agent_"     # matches .gitignore's sequences/.robot_run_*.json
@@ -55,6 +56,21 @@ STATUS_EVERY_S = 2.0                       # s, status pushed to the client at l
 
 def log(*args) -> None:
     print(time.strftime("%H:%M:%S"), "[agent]", *args, flush=True)
+
+
+def event_log(name: str, **fields) -> None:
+    """With MOTION_STUDIO_RUN_LOG_DIR set (the player's run logs, g1/run_log.py): one JSON line per stop event in
+    DIR/agent_events.jsonl, wall time `wall`, for the stop timing. Never raises; nothing without the variable."""
+    folder = os.environ.get(ENV_DIR, "").strip()
+    if not folder:
+        return
+    try:
+        folder = os.path.expanduser(folder)
+        os.makedirs(folder, exist_ok=True)
+        with open(os.path.join(folder, "agent_events.jsonl"), "a") as f:
+            f.write(json.dumps(dict(wall=time.time(), event=name, **fields)) + "\n")
+    except Exception as e:
+        log(f"event log not written ({e})")
 
 
 def load_token(path: str) -> str:
@@ -174,6 +190,7 @@ class Agent:
         self.session: Optional[str] = None
         self.sink: Optional[Sink] = None
         self.last_hb = 0.0
+        self.last_hb_wall = 0.0                     # the same moment, wall clock (event log)
         self.job = 0                                # id of the last play / live view started
         self.job_mode: Optional[str] = None
         self._stopped_job: Optional[int] = None     # a play already sent its one SIGINT
@@ -257,7 +274,7 @@ class Agent:
 
     def heartbeat(self, session: str) -> None:
         if session == self.session:
-            self.last_hb = time.monotonic()
+            self.last_hb, self.last_hb_wall = time.monotonic(), time.time()
 
     def check_session(self, session: Optional[str]) -> None:
         if self.session is None:
@@ -279,14 +296,16 @@ class Agent:
         if r.busy and r.mode == "play":
             if self.session is None or hb_age > self.hb_timeout:
                 self._stop_play(f"no heartbeat from the editor for {hb_age:.1f} s (Wi-Fi?): STOP, "
-                                "arms released smoothly")
+                                "arms released smoothly",
+                                ("heartbeat_lost", {"last_heartbeat_wall": self.last_hb_wall,
+                                                    "hb_age_s": round(hb_age, 4), "session": self.session is not None}))
             elif self.estop():
-                self._stop_play("web E-STOP latched: STOP, arms released smoothly")
+                self._stop_play("web E-STOP latched: STOP, arms released smoothly", ("estop", {}))
         if self.session is not None and hb_age > self.session_timeout:
             self.detach(self.session, f"silent for {hb_age:.1f} s: dropped")
         self.push_status()
 
-    def _stop_play(self, why: str) -> bool:
+    def _stop_play(self, why: str, event=None) -> bool:
         """The editor's STOP for a play: SIGINT, ONCE per run (a second one could cut the release short)."""
         with self.lock:
             if not (self.runner.busy and self.runner.mode == "play"):
@@ -294,15 +313,19 @@ class Agent:
             if self._stopped_job == self.job:
                 return True                         # already releasing
             self._stopped_job = self.job
+            if event is not None:
+                event_log(event[0], job=self.job, **event[1])
             log(why)
             self._line(why)
-            return self.runner.stop()
+            stopped = self.runner.stop()
+            event_log("sigint_sent", job=self.job, ok=bool(stopped))
+            return stopped
 
     # ── actions ──
     def stop(self) -> bool:
         r = self.runner
         if r.busy and r.mode == "play":
-            return self._stop_play("STOP from the editor: arms released smoothly")
+            return self._stop_play("STOP from the editor: arms released smoothly", ("stop_request", {}))
         with self.lock:
             stopped = r.stop()                      # a dry run or a pose read (sends nothing)
         if stopped:
@@ -435,11 +458,14 @@ class Agent:
                 raise Refused(409, str(e))
             self.job, self.job_mode = job, "play"
             log(f"PLAY {run_id} (job {job})")
+            event_log("play", job=job, run_id=run_id)
         self._changed()
         return {"job": job}
 
     def _finished(self, job: int, mode: str, code, out) -> None:
         log(f"{mode} (job {job}) ended with code {code}")
+        if mode == "play":
+            event_log("play_ended", job=job, code=code)
         sink = self.sink
         if sink is not None:
             sink.put({"type": "result", "job": job, "mode": mode, "code": code, "out": out[-50:]})
