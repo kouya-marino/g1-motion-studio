@@ -14,7 +14,7 @@ LAP_EN = {"テーブル計測": "table measured", "計算": "plan checked", "(1)
           "(2) 親指": "(2) thumb", "下ろす": "lowered", "すべらせる": "slid in", "(3) 閉じる": "(3) closed",
           "持ち上げ": "lifted", "カメラ確認": "camera check", "手のひら上へ": "palm-up done"}
 
-CHART_EN = {"計算（予定）": "plan\n(calculated)", "g1 の記録（実測）": "robot record\n(measured)",   # 2 lines: the
+CHART_EN = {"計算（予定）": "plan\n(calculated)", "G1 の記録（実測）": "robot record\n(measured)",   # 2 lines: the
             # margin is sized for the shorter Japanese
             "小指": "little", "薬指": "ring", "中指": "middle", "人差し指": "index", "親指 曲げ": "thumb bend",
             "親指 回転": "thumb rotation", "力の上限（設定）": "force limit (set)",

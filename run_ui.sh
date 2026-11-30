@@ -1,12 +1,12 @@
 #!/usr/bin/env bash
-# PC: start the Motion Studio editor (http://localhost:8080). Ctrl+C stops it. The robot side runs on G1:
+# PC: start the Motion Studio editor (http://localhost:8080). Ctrl+C stops it. The robot side runs on the G1:
 # ./run_robot.sh there.
 #
 #   ./run_ui.sh              # editor, with the Slide grasp tab (the slide-grasp simulator)
 #   ./run_ui.sh --no-sim     # editor only: no humanoid-g1 lookup, no ~/robot mount
 #
 # The Slide grasp tab needs a humanoid-g1 checkout: G1SIM_HUMANOID_REPO, else ../humanoid-g1 next to this repo,
-# else G1's copy through the sshfs mount ~/robot (mounted here if needed). G1's address: DEFAULT_G1_HOST in
+# else the G1's copy through the sshfs mount ~/robot (mounted here if needed). The G1's address: DEFAULT_G1_HOST in
 # core/config.py, or G1_HOST=<ip> ./run_ui.sh. Without a humanoid-g1 checkout the editor still starts
 # and the tab says what is missing.
 set -euo pipefail
@@ -17,8 +17,8 @@ case "${1:-}" in
   --no-sim) sim=0 ;; "") ;;
   -h|--help) sed -n '2,11p' "$0"; exit 0 ;; *) echo "unknown option $1" >&2; exit 2 ;;
 esac
-G1_HOST="${G1_HOST:-$(sed -n 's/^DEFAULT_G1_HOST = "\(.*\)".*/\1/p' core/config.py)}"   # G1's address: core/config.py
-G1="${G1:-unitree@${G1_HOST#*@}}"
+G1_HOST="${G1_HOST:-$(sed -n 's/^DEFAULT_G1_HOST = "\(.*\)".*/\1/p' core/config.py)}"   # the G1's address: core/config.py
+G1_SSH="${G1_SSH:-unitree@${G1_HOST#*@}}"
 say() { printf '\033[1m%s\033[0m\n' "$*"; }
 note() { printf 'note: %s\n' "$*"; }
 
@@ -34,8 +34,8 @@ if [ $sim -eq 1 ]; then
       G1SIM_HUMANOID_REPO="$(cd ../humanoid-g1 && pwd)"
     else
       if ! mountpoint -q "$HOME/robot"; then
-        say "mounting G1's files at ~/robot (sshfs) for humanoid-g1"
-        mkdir -p "$HOME/robot" && sshfs -o reconnect,ServerAliveInterval=15 "$G1:/home/unitree" "$HOME/robot" ||
+        say "mounting the G1's files at ~/robot (sshfs) for humanoid-g1"
+        mkdir -p "$HOME/robot" && sshfs -o reconnect,ServerAliveInterval=15 "$G1_SSH:/home/unitree" "$HOME/robot" ||
           note "cannot mount ~/robot: the Slide grasp tab will say it is not available"
       fi
       G1SIM_HUMANOID_REPO="$HOME/robot/Workspace/prashant/g1_stack/apps/humanoid-g1"

@@ -3,7 +3,7 @@
 upper_body/arm_ik_util.py の ModelKinematics と同じ名前・同じ中身の計算をする：
   tip_pose_rpy(q29)            関節角度（モーター順 29 個）→ 手の基準点 right_hand_tip の (xyz, rpy)
   solve_right_arm_ik(q29, xyz, rpy)  DLS IK（右腕 7 関節だけ、位置と向き）
-g1 と同じ前提：骨盤は (0, 0, 0.8)、傾きなし。腰の 3 関節はモーターの値を使う。
+G1 と同じ前提：骨盤は (0, 0, 0.8)、傾きなし。腰の 3 関節はモーターの値を使う。
 right_hand_tip は wrist_yaw 関節から +x 0.15 m（pinocchio の Frame の placement は親の関節から測る）。
 """
 import os

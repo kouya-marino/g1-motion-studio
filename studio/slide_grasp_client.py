@@ -21,7 +21,7 @@ class SimError(RuntimeError):
 
 
 def find_humanoid_repo() -> Optional[str]:
-    """G1SIM_HUMANOID_REPO, else humanoid-g1 next to this repo, else G1's copy through ~/robot (sshfs)."""
+    """G1SIM_HUMANOID_REPO, else humanoid-g1 next to this repo, else the G1's copy through ~/robot (sshfs)."""
     for p in (os.environ.get("G1SIM_HUMANOID_REPO", "").strip(),
               os.path.join(os.path.dirname(config.ROOT), "humanoid-g1"), G1_HUMANOID):
         if p and os.path.isdir(os.path.join(p, "upper_body")):

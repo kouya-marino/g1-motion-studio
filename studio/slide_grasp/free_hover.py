@@ -1,12 +1,12 @@
 """「hover では手の向きを気にせず、下ろす途中で向きを合わせる」動き方を、シミュレーターの中だけで試す。
 
-g1 の potato_slide_solve（arm_actions.py:2320-2407）の写し。違いは 2 つだけ：
+G1 の potato_slide_solve（arm_actions.py:2320-2407）の写し。違いは 2 つだけ：
   1. hover（と、そこまでの上げる動き）の手の向きを、袋に合わせたひねり（yaw）の 1 倍・半分・0 の順に試す
-     （HOVER_YAW_FRACS）。1 倍で通れば g1 と同じ動き。
+     （HOVER_YAW_FRACS）。1 倍で通れば G1 と同じ動き。
   2. ひねりが 1 倍でないときは、下ろす道を 2 つに分ける：
        hover → 合わせる点（下ろす点の ALIGN_DZ 上）：下りながら手の向きを最後の向きへ回す（ALIGN_PIECES 分割）
        合わせる点 → 下ろす点：今までどおり、最後の手の向きのまま、まっすぐ下ろす（_sl_solve_path）
-ほかの関数（_sl_solve_pose、_sl_cross、_sl_solve_path など）は g1 の物をそのまま呼ぶ。
+ほかの関数（_sl_solve_pose、_sl_cross、_sl_solve_path など）は G1 の物をそのまま呼ぶ。
 """
 import math
 
@@ -40,8 +40,8 @@ def _slerp_rpy(aa, rpy_a, rpy_b, s):
 
 
 def solve_free(aa, robot, plan, fracs=HOVER_YAW_FRACS):
-    """g1 の potato_slide_solve と同じ物を返す（+ check["hover_yaw_frac"]）。全部の候補で断られたら、
-    最初の候補（frac 1 = g1 と同じ）の理由で RuntimeError"""
+    """G1 の potato_slide_solve と同じ物を返す（+ check["hover_yaw_frac"]）。全部の候補で断られたら、
+    最初の候補（frac 1 = G1 と同じ）の理由で RuntimeError"""
     seen, first = [], None
     for f in fracs:
         rpy_h = rpy_with_yaw(aa, plan, f) if f != 1.0 else plan["rpy"]

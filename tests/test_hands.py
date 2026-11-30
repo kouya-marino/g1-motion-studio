@@ -56,7 +56,7 @@ def test_only_requested_side():
 
 
 def test_default_ports_are_g1s_by_id_names():
-    """G1's FTDI adapter (g1_stack/config/humanoid-g1.env, verified 2026-10-26): if01 = RIGHT, if02 = LEFT.
+    """the G1's FTDI adapter (g1_stack/config/humanoid-g1.env, verified 2026-10-26): if01 = RIGHT, if02 = LEFT.
     ttyUSB numbers can swap after a replug, so the defaults are the stable by-id names."""
     import subprocess
     import sys

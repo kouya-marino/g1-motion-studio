@@ -20,9 +20,9 @@ def test_home_com_inside_support(bal):
     com, hull, floor_z, m = bal.evaluate(HOME)
     assert 25 < bal.mass < 40
     assert m > 0.02                                   # well inside the feet
-    # The soles of the URDF at G1's measured leg angles are 0.763 m below the pelvis. PELVIS_HEIGHT used to
+    # The soles of the URDF at the G1's measured leg angles are 0.763 m below the pelvis. PELVIS_HEIGHT used to
     # be 0.76, taken from these angles, and this test checked the two agreed within 2 cm. It is now 0.708 m
-    # (G1's odometry, 2026-10-28) for the grid, the CoM view and the table, so the URDF soles end ~5.5 cm
+    # (the G1's odometry, 2026-10-28) for the grid, the CoM view and the table, so the URDF soles end ~5.5 cm
     # under the configured floor: the known gap until a tape measurement settles it. Pin both numbers.
     assert floor_z == pytest.approx(-0.763, abs=0.005)
     assert config.PELVIS_HEIGHT == pytest.approx(0.708)

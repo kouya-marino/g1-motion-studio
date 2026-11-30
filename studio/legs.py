@@ -4,7 +4,7 @@ One reduced Pinocchio model per leg (6 joints, hip pitch .. ankle roll, every ot
 the pelvis like g1_core's arms. The SOLE frame of a foot is its ankle roll link moved to the middle of its
 four sole corner spheres, on their underside (config.WB_SOLE_OFFSET): the point that stands on the floor.
 
-The floor frame ("world"): G1 standing at config.STANDING_LEGS with both soles flat on the floor at z = 0,
+The floor frame ("world"): the G1 standing at config.STANDING_LEGS with both soles flat on the floor at z = 0,
 the pelvis straight above the middle of the feet at x = y = 0 (heading +x). At those measured angles the
 URDF soles are tilted ~2.5 deg in the pelvis frame: standing, the pelvis leans forward that much, which is
 what the IMU of a standing G1 shows. The two sole poses of this stance never change: a whole-body pose
@@ -150,7 +150,7 @@ class Fit:
 
 
 class Stance:
-    """Both legs and the fixed stance (the sole poses of G1 standing at config.STANDING_LEGS)."""
+    """Both legs and the fixed stance (the sole poses of the G1 standing at config.STANDING_LEGS)."""
 
     def __init__(self, full_model: Optional[pin.Model] = None):
         full = full_model if full_model is not None else g1_core.load_full_model()

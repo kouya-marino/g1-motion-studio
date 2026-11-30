@@ -1,8 +1,8 @@
 """G1 シミュレーターの計算部分（画面なしでも動く）。ロボットは動かさない。
 
-g1 のプログラム（upper_body/arm_actions.py）をそのまま呼ぶ：
+G1 のプログラム（upper_body/arm_actions.py）をそのまま呼ぶ：
   potato_slide_plan / potato_slide_solve      中継点と IK、断る判断
-  PotatoSlideMove                              g1 が register_actions に渡す動作列（偽のロボットで受け取る）
+  PotatoSlideMove                              G1 が register_actions に渡す動作列（偽のロボットで受け取る）
   register_actions                             同上（偽のロボットの target_positions_ などに入る）
 受け取った動作列を arm_control_3.LowCmdWrite と同じ式（sigmoid の補間）で 50 Hz の指令の動きにする。
 各段階は、前の段階の終わりの角度（計算値）から始める。
@@ -29,9 +29,9 @@ import numpy as np            # noqa: E402
 REPO = slide_sim.REPO
 MODELS = os.path.join(HERE, "models")
 URDF = os.path.join(MODELS, "g1_inspire.urdf")
-BASE_Z = 0.8                  # 骨盤の高さ（g1 の計算と同じ前提）
+BASE_Z = 0.8                  # 骨盤の高さ（G1 の計算と同じ前提）
 DT = 0.02                     # 50 Hz（arm_control_3 の control_dt_）
-HAND_S = 1.9                  # 手の動作 1 回の時間（推定。POTATO_SL_SETTLE_S 1.0 s の待ち＋通信など。g1 の記録 20:17 で 1.9〜2.1 s）
+HAND_S = 1.9                  # 手の動作 1 回の時間（推定。POTATO_SL_SETTLE_S 1.0 s の待ち＋通信など。G1 の記録 20:17 で 1.9〜2.1 s）
 TABLE_THICK = 0.04            # 天板の厚さ（推定）。これより下の点はテーブルの下の空間として数えない
 RECORD_DIRS = [os.path.join(REPO, ".local-docs", "g1_records"),
                os.path.join(os.path.expanduser("~"), "Documents", "G1_logs", "g1", "records")]
@@ -64,7 +64,7 @@ def load_record(path):
     return {"path": path, "name": d.get("name") or os.path.basename(path), "raw": d, "det": det, "table": table,
             "arm": (d.get("plan") or {}).get("arm") or (d.get("query") or {}).get("arm") or "right",
             "method": (d.get("plan") or {}).get("method") or (d.get("query") or {}).get("method"),
-            # raise_deg：g1 が実際に使った値（relax E で変えた場合も）。無ければ呼んだときの値
+            # raise_deg：G1 が実際に使った値（relax E で変えた場合も）。無ければ呼んだときの値
             "raise_deg": (slide.get("plan") or {}).get("raise_deg", (d.get("query") or {}).get("raise_deg")),
             "commit": (d.get("git") or {}).get("commit"),
             # 試しの設定（feature/potato-slide-ik-relax の ?relax=、?axis_min_ratio=、?thumb_bend=）
@@ -75,7 +75,7 @@ def load_record(path):
 
 
 def table_from_simple(near_x, far_x, y_min, y_max, z_near, tilt_x_deg, tilt_y_deg, y_center=None):
-    """手で入れた値 → g1 の measure_table と同じ形の dict（potato_slide_plan に渡せる物）"""
+    """手で入れた値 → G1 の measure_table と同じ形の dict（potato_slide_plan に渡せる物）"""
     cx, cy = np.tan(np.radians(tilt_x_deg)), np.tan(np.radians(tilt_y_deg))
     yc = (y_min + y_max) / 2 if y_center is None else y_center
     c0 = z_near - cx * near_x - cy * yc
@@ -86,7 +86,7 @@ def table_from_simple(near_x, far_x, y_min, y_max, z_near, tilt_x_deg, tilt_y_de
 
 
 def table_simple(table):
-    """g1 の table dict → 手で入れる値（画面の欄）"""
+    """G1 の table dict → 手で入れる値（画面の欄）"""
     p, far = table["plane"], table.get("far") or {}
     yc = table.get("y_center") or 0.0
     near_x = table["near_x"]
@@ -164,7 +164,7 @@ def _traj(r, alpha=5.0):
     return np.clip((z - 0.5) * beta + 0.5, 0.0, 1.0)
 
 
-# 止まらない動きの試し（シミュレーターだけ。g1 は変わらない）。どれも False が g1 と同じ
+# 止まらない動きの試し（シミュレーターだけ。G1 は変わらない）。どれも False が G1 と同じ
 MOTION_OPTIONS = {"no_hold": "区間の終わりの待ちを無くす（区間の 85 % で着いて止まる → 100 % かけて着く）",
                   "pass_through": "中継点で止まらずに通り抜ける（段階の中の中継点をつないだ道を、始めと終わりだけ減速して進む）",
                   "no_initial": "段階の始めの 0.5 s（今の姿勢を保つだけ）を無くす"}
@@ -172,7 +172,7 @@ MOTION_OPTIONS = {"no_hold": "区間の終わりの待ちを無くす（区間�
 
 def expand(robot, opts=None):
     """register_actions で入った動作列 → 50 Hz の指令（arm_control_3.LowCmdWrite と同じ決め方）。
-    opts：MOTION_OPTIONS の試し（{名前: True}）。無ければ g1 と同じ。
+    opts：MOTION_OPTIONS の試し（{名前: True}）。無ければ G1 と同じ。
     戻り値：(時刻の配列, 17 個の関節の配列 N×17, 区間の一覧 [(始め, 動き終わり, 区間の終わり)])"""
     opts = opts or {}
     pos = [np.asarray(p, dtype=float) for p in robot.target_positions_]
@@ -223,7 +223,7 @@ def _expand_pass_through(pos, cum, act, opts):
 
 
 def capture(aa, robot, coro_fn, *args, time_scale=1.0, opts=None):
-    """g1 の async 関数（PotatoSlideMove など）を偽のロボットで回し、register_actions の中身を受け取る"""
+    """G1 の async 関数（PotatoSlideMove など）を偽のロボットで回し、register_actions の中身を受け取る"""
     async def go():
         aa.lock = asyncio.Lock()      # import 時に作られた Lock は別のループの物なので作り直す
         await coro_fn(robot, *args)
@@ -232,7 +232,7 @@ def capture(aa, robot, coro_fn, *args, time_scale=1.0, opts=None):
     robot.state = 2
     if robot.target_positions_ is None:
         raise RuntimeError("register_actions が呼ばれなかった")
-    if time_scale != 1.0:      # シミュレーターだけの試し：動作列の時間をまとめて縮める（g1 は変わらない）
+    if time_scale != 1.0:      # シミュレーターだけの試し：動作列の時間をまとめて縮める（G1 は変わらない）
         robot.target_durations_ = [float(x) * time_scale for x in robot.target_durations_]
         robot.action_durations_ = [float(x) * time_scale for x in robot.action_durations_]
     return expand(robot, opts)
@@ -269,11 +269,11 @@ def start_q(mode, rec=None, arm="right", aa=None):
 
 # ---------------------------------------------------------------- slide 把持
 def hand_poses_default():
-    """g1 の指の設定（hand_actions.POTATO_SL_POSES）：{段階: (角度 6 個, 力)}。角度は 0〜1000（1000 = 開く）、
+    """G1 の指の設定（hand_actions.POTATO_SL_POSES）：{段階: (角度 6 個, 力)}。角度は 0〜1000（1000 = 開く）、
     並びは 小指・薬指・中指・人差し指・親指の曲げ・親指の回転"""
     from upper_body import hand_actions
     wt = os.path.join(os.path.dirname(REPO), "humanoid-g1-slide-relax", "upper_body", "hand_actions.py")
-    if os.path.exists(wt):       # g1 で試している作業フォルダの値（親指 500・650 など）を既定にする
+    if os.path.exists(wt):       # G1 で試している作業フォルダの値（親指 500・650 など）を既定にする
         import importlib.util
         spec = importlib.util.spec_from_file_location("hand_actions_wt", wt)
         mod = importlib.util.module_from_spec(spec)
@@ -287,7 +287,7 @@ def hand_poses_default():
 
 def apply_points(aa, plan, points):
     """中継点を手で動かした試し：points = {名前: [x, y, z]}（計画の座標。左腕なら左右反転した座標）。
-    hover の高さは g1 では候補（POTATO_SL_HOVER_CANDIDATES）から選ぶので、候補をその高さ 1 つにする。
+    hover の高さは G1 では候補（POTATO_SL_HOVER_CANDIDATES）から選ぶので、候補をその高さ 1 つにする。
     side は候補をその点 1 つにする。戻り値：元に戻す定数 {名前: 元の値}"""
     restore = {}
     for k, v in (points or {}).items():
@@ -305,9 +305,9 @@ def simulate_slide(aa, det, table, raise_deg=None, arm="right", q0=None, with_re
                    hand_poses=None, motion=None, points=None, relax=None, axis_min_ratio=None, retry=False):
     """slide 把持の流れを PC で回す。戻り値の dict：
     ok, reason, plan, check, steps（段階ごとの時刻）, t, q（N×29）, hand（N×6、Inspire の値）, rest（戻る動きの計算）
-    relax / axis_min_ratio：g1 の ?relax= と ?axis_min_ratio= と同じ試し（その版のコードに potato_slide_relaxed が
+    relax / axis_min_ratio：G1 の ?relax= と ?axis_min_ratio= と同じ試し（その版のコードに potato_slide_relaxed が
     あるときだけ。無い版では無視）
-    retry：つかみ損ねたときの動き（g1 の POTATO_SL_RETRIES）も続けて回す：指を開く → 手を外側へよける →
+    retry：つかみ損ねたときの動き（G1 の POTATO_SL_RETRIES）も続けて回す：指を開く → 手を外側へよける →
     同じ袋をもう一度つかむ → また損ねたとして指を開く → 休みの位置へ（その版のコードに to="side" があるときだけ）"""
     relaxed = getattr(aa, "potato_slide_relaxed", None)
     if relaxed is not None and (relax or axis_min_ratio is not None):
@@ -316,11 +316,11 @@ def simulate_slide(aa, det, table, raise_deg=None, arm="right", q0=None, with_re
                                  retry=retry)
         res["relax"] = {"relax": relax, "axis_min_ratio": axis_min_ratio}
         return res
-    poses = hand_poses or hand_poses_default()       # 指の角度と力（試しで変えられる。既定は g1 と同じ）
+    poses = hand_poses or hand_poses_default()       # 指の角度と力（試しで変えられる。既定は G1 と同じ）
     t_calc = time.time()
     kw = {"arm": arm} if "arm" in inspect.signature(aa.potato_slide_plan).parameters else {}
     plan = aa.potato_slide_plan(det, table=table, touch_dz=None, raise_deg=raise_deg, **kw)
-    plan["points_g1"] = {k: list(v) for k, v in plan["points"].items()}     # g1 が決めた中継点（動かす前）
+    plan["points_g1"] = {k: list(v) for k, v in plan["points"].items()}     # G1 が決めた中継点（動かす前）
     restore = apply_points(aa, plan, points)
     robot = CaptureRobot(q0)
     res = {"ok": False, "reason": None, "plan": plan, "arm": arm, "steps": [], "q_start": robot.q().tolist(),
@@ -473,7 +473,7 @@ class Body:
         return v @ T[:3, :3].T + T[:3, 3] + [0, 0, BASE_Z]
 
     def tip(self, arm="right"):
-        """手の基準点（g1 の right_hand_tip：手首の最後の関節から前へ 0.15 m）"""
+        """手の基準点（G1 の right_hand_tip：手首の最後の関節から前へ 0.15 m）"""
         return self.world(f"{arm}_wrist_yaw_link", [0.15, 0, 0])[0]
 
     def clearance(self, table, arm="right", thick=TABLE_THICK):

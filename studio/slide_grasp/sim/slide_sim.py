@@ -1,4 +1,4 @@
-"""g1 の slide 把持の計算（potato_slide_plan / potato_slide_solve / potato_slide_rest_solve）を PC で回す。
+"""G1 の slide 把持の計算（potato_slide_plan / potato_slide_solve / potato_slide_rest_solve）を PC で回す。
 
 ロボットは動かさない。upper_body/arm_actions.py をそのまま読み込み、robot だけ偽物にする：
   robot.low_state.motor_state[i].q   関節角度（既定は休みの姿勢 IdlePosition）
@@ -7,7 +7,7 @@
 
 使い方（リポジトリの一番上のフォルダで）：
   python .local-docs/sim/slide_sim.py                       # 成功した回（20:17）の袋とテーブルで計算
-  python .local-docs/sim/slide_sim.py --record <記録.json>  # g1 の把持の記録の袋とテーブルで計算
+  python .local-docs/sim/slide_sim.py --record <記録.json>  # G1 の把持の記録の袋とテーブルで計算
   python .local-docs/sim/slide_sim.py --commit 51a1f84 ...  # その commit の arm_actions.py で計算
 """
 import argparse
@@ -22,7 +22,7 @@ import sys
 import types
 
 HERE = os.path.dirname(os.path.abspath(__file__))
-# humanoid-g1 のチェックアウト（g1 の upper_body のコードをそのまま読む）。G1SIM_HUMANOID_REPO で指定。
+# humanoid-g1 のチェックアウト（G1 の upper_body のコードをそのまま読む）。G1SIM_HUMANOID_REPO で指定。
 # 無ければ、このリポジトリ（MotionStudio-G1）と同じ階層の humanoid-g1（studio/slide_grasp/sim から 4 つ上）
 REPO = os.path.abspath(os.environ.get("G1SIM_HUMANOID_REPO")
                        or os.path.join(HERE, "..", "..", "..", "..", "humanoid-g1"))

@@ -1,11 +1,11 @@
 """届く範囲の地図：テーブルの上の位置 (x, y) ごとに、手のひらを slide 把持の向き（plan["rpy"]）に保ったまま
 手の基準点 right_hand_tip が届く高さ（テーブル面から）を求める。ロボットは動かさない（PC だけの計算）。
 
-判定は g1 と同じ（arm_actions._sl_solve_pose_once）：IK → 関節の上限で切る → 順運動学で
+判定は G1 と同じ（arm_actions._sl_solve_pose_once）：IK → 関節の上限で切る → 順運動学で
 位置の誤差 ≤ POTATO_SL_MAX_POS_M（1 cm）かつ角度の誤差 ≤ POTATO_SL_MAX_ORI_RAD（約 1.1°）なら「届く」。
 空中の点の基準（角度 ≤ POTATO_SL_RAISE_MAX_ORI_RAD、約 20°）でも判定して残す。
-IK の出発点：g1 と同じ「持ち上げた姿勢（SpongeGrabbing_1）」と「肩だけ開いた姿勢」、それに 1 段下の高さの答え。
-左手は、g1 と同じく左右反転して右手として計算する（y -> -y、テーブルも反転）。
+IK の出発点：G1 と同じ「持ち上げた姿勢（SpongeGrabbing_1）」と「肩だけ開いた姿勢」、それに 1 段下の高さの答え。
+左手は、G1 と同じく左右反転して右手として計算する（y -> -y、テーブルも反転）。
 
 使い方（リポジトリの一番上で）：python .local-docs/sim/reach_map.py   （数分かかる）
 出力：.local-docs/sim/out/reach_<arm>_raise<deg>.csv、.png、reach_summary.md
@@ -27,7 +27,7 @@ HS = np.round(np.arange(0.08, 0.3001, 0.02), 3)
 
 
 def seeds(aa, robot, arm):
-    """g1 の potato_slide_solve と同じ出発点：(q, base)。"""
+    """G1 の potato_slide_solve と同じ出発点：(q, base)。"""
     from upper_body import arm_positions
     _, base0 = aa._sl_initial(robot, arm)
     a0 = arm_positions.SpongeGrabbingPreparation(base0, dt_total=1.0, dt_action=0.85)
@@ -155,10 +155,10 @@ def main():
                 w.writerows(rows)
             g, ga, gf = summarize(rows, "ok"), summarize(rows, "ok_air"), summarize(rows, "ok_fixed_seed")
             np.save(os.path.join(OUT, f"reach_{tag}.npy"), np.stack([g, ga, gf]))
-            draw(gf, f"{arm} hand, raise_deg {rd:.0f}: same, but the IK started only from g1's seeds "
+            draw(gf, f"{arm} hand, raise_deg {rd:.0f}: same, but the IK started only from the G1's seeds "
                      f"(raised pose / shoulder open)\n'-' = not even 8 cm",os.path.join(OUT, f"reach_{tag}_g1seed.png"), table)
             draw(g, f"{arm} hand, raise_deg {rd:.0f}: highest height (cm above table, 30 = 30 or more) with the palm angle kept\n"
-                    f"(pos<=1cm, angle<=1.1deg, from 8 cm up; '-' = not even 8 cm). table: g1 30 Oct 20:17, tilt 7.4 deg",
+                    f"(pos<=1cm, angle<=1.1deg, from 8 cm up; '-' = not even 8 cm). table: G1 record 30 Oct 20:17, tilt 7.4 deg",
                  os.path.join(OUT, f"reach_{tag}.png"), table)
             summary[tag] = {"grid_cm": np.where(np.isnan(g), -1, np.round(g * 100)).astype(int).tolist(),
                             "g1seed_cm": np.where(np.isnan(gf), -1, np.round(gf * 100)).astype(int).tolist(),

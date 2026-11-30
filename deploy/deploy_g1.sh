@@ -1,14 +1,14 @@
 #!/usr/bin/env bash
-# Deploy the robot side of Motion Studio to G1: core/ g1/ model/ third_party/ sequences/ of the COMMITTED
+# Deploy the robot side of Motion Studio to the G1: core/ g1/ model/ third_party/ sequences/ of the COMMITTED
 # HEAD, as a plain snapshot (no .git) plus a DEPLOYED file naming the commit. The repo stays the only real copy;
-# G1's folder can be deleted any time and deployed again.
+# The G1's folder can be deleted any time and deployed again.
 #
-#   deploy/deploy_g1.sh --dry-run     # what would change on G1
+#   deploy/deploy_g1.sh --dry-run     # what would change on the G1
 #   deploy/deploy_g1.sh               # deploy
 #
-# Env: G1_HOST (default DEFAULT_G1_HOST in core/config.py), G1_DIR (default the app folder in G1's g1_stack).
+# Env: G1_HOST (default DEFAULT_G1_HOST in core/config.py), G1_DIR (default the app folder in the G1's g1_stack).
 # Refuses: uncommitted tracked changes here, a checkout not marked for deploying (`git config robotg1.deploy
-# true`, set once in the one checkout that deploys), or the player / agent running on G1.
+# true`, set once in the one checkout that deploys), or the player / agent running on the G1.
 # First deploy over the old git checkout moves it aside (<dir>.repo-backup-<date>).
 # Code folders are mirrored exactly (files removed here are removed there); sequences/ is only added to.
 set -euo pipefail
@@ -30,7 +30,7 @@ git diff --quiet && git diff --cached --quiet || die "uncommitted changes: commi
 commit=$(git rev-parse HEAD); branch=$(git branch --show-current)
 ssh -o BatchMode=yes -o ConnectTimeout=8 "$HOST" true || die "cannot reach $HOST (see /ssh_G1)"
 running=$(ssh "$HOST" "pgrep -af 'player\.py|g1_agent\.py' | grep -v pgrep || true")
-[ -z "$running" ] || die "robot programs running on G1, stop them first:"$'\n'"$running"
+[ -z "$running" ] || die "robot programs running on the G1, stop them first:"$'\n'"$running"
 
 stage="$(mktemp -d)"; trap 'rm -rf "$stage"' EXIT
 git archive HEAD "${CODE[@]}" sequences run_robot.sh | tar -x -C "$stage"
@@ -60,5 +60,5 @@ rsync -a "$stage/sequences/" "$HOST:$DIR/sequences/"
 rsync -a "$stage/DEPLOYED" "$stage/run_robot.sh" "$HOST:$DIR/"
 
 ssh "$HOST" "source '$ENV_SH' >/dev/null 2>&1 && cd '$DIR' && python -c 'from g1 import player, g1_agent, robot_runner, hands_test; from core import collision; import third_party.inspire_hand.hand' && python g1/player.py --help >/dev/null" \
-  || die "deployed, but the robot code does not import on G1: check before using it"
-echo "== done: G1 runs ${commit:0:7} ($branch); imports OK"
+  || die "deployed, but the robot code does not import on the G1: check before using it"
+echo "== done: the G1 runs ${commit:0:7} ($branch); imports OK"

@@ -1,4 +1,4 @@
-"""袋の位置と向きを変えて、slide 把持の計算（g1 と同じ potato_slide_plan → potato_slide_solve）が通るか・
+"""袋の位置と向きを変えて、slide 把持の計算（G1 と同じ potato_slide_plan → potato_slide_solve）が通るか・
 断られるならどの理由かを数える。ロボットは動かさない。
 
 使い方（リポジトリの一番上で）：
@@ -22,7 +22,7 @@ ANGLES = [0, 30, 60, 90, 120, 150]          # 袋の長辺の向き（度）。0
 XS = np.round(np.arange(0.30, 0.5001, 0.02), 3)
 YS = {"right": np.round(np.arange(-0.30, 0.0501, 0.05), 3), "left": np.round(np.arange(-0.05, 0.3001, 0.05), 3)}
 
-# 断られた理由の分類（g1 の RuntimeError の文の始まり）。地図の記号と色
+# 断られた理由の分類（G1 の RuntimeError の文の始まり）。地図の記号と色
 REASONS = [("no table in front", "T", "テーブルが手前に無い（袋が手前すぎ）", "#bbbbbb"),
            ("no side point works", "S", "横の中継点・手前の上（hover）に届かない", "#e15759"),
            ("no hover height works", "H", "真上に上げてから hover に届かない", "#ff9da7"),

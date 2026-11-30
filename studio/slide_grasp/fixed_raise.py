@@ -1,4 +1,4 @@
-"""side と hover を固定の関節角度にする案（relax L）を、PC で探して比べる。g1 のコードは作業フォルダ
+"""side と hover を固定の関節角度にする案（relax L）を、PC で探して比べる。G1 のコードは作業フォルダ
 （..\\humanoid-g1-slide-relax）の arm_actions をそのまま読む。ロボットは動かさない。
 
   python .local-docs/g1sim/fixed_raise.py --cand base      # 今の設定（固定しない）

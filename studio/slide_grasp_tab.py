@@ -38,7 +38,7 @@ EST_HINT_EN = {"thick": "Not measured on the robot. Points below this count as t
                "stand_dx": "0 = where the robot stood for the record. The table and bag are shifted the other way instead",
                "stand_dy": "0 = where the robot stood for the record. The table and bag are shifted the other way instead"}
 TAG = {"record": ("record", "記録"), "changed": ("changed", "変更"), "assumed": ("assumed", "仮"),
-       "manual": ("manual", "手入力"), "estimated": ("estimated", "推定"), "same": ("as on the robot", "g1 と同じ")}
+       "manual": ("manual", "手入力"), "estimated": ("estimated", "推定"), "same": ("as on the robot", "G1 と同じ")}
 MOTION_EN = {"no_hold": "No wait at the end of a segment", "pass_through": "Pass through waypoints",
              "no_initial": "No 0.5 s hold at each stage start"}
 MOTION_SHORT_EN = {"no_hold": "no wait", "pass_through": "pass through", "no_initial": "no 0.5 s start"}
@@ -519,7 +519,7 @@ class SlideGraspPanel:
 
     def show_overrides(self) -> None:
         if not self.overrides:
-            self.md_edit.content = tr("Moved points: none (the robot's calculation)", "動かした点：なし（g1 の計算どおり）")
+            self.md_edit.content = tr("Moved points: none (the robot's calculation)", "動かした点：なし（G1 の計算どおり）")
             return
         rows = "<br>".join(f"{k}: {v[0]:.3f}, {v[1]:.3f}, {v[2]:.3f}" for k, v in self.overrides.items())
         self.md_edit.content = tr("Moved points (x, y, z m):<br>{rows}", "動かした点（x, y, z m）：<br>{rows}", rows=rows)
@@ -567,7 +567,7 @@ class SlideGraspPanel:
         keys = [k for k in rules if k in r["plan_points"]]
         return i18n.Text("**How the blue spheres (waypoints) are chosen** (the robot's potato_slide_plan, from the bag "
                          "and table)<br>" + "<br>".join(f"{k}: {rules[k][0]}" for k in keys),
-                         "**青い球（中継点）の決め方**（g1 の potato_slide_plan が袋とテーブルから計算）<br>" +
+                         "**青い球（中継点）の決め方**（G1 の potato_slide_plan が袋とテーブルから計算）<br>" +
                          "<br>".join(f"{k}：{rules[k][1]}" for k in keys))
 
     def result_text(self) -> i18n.Text:
@@ -580,21 +580,21 @@ class SlideGraspPanel:
             en.append(f"Record **{info['name']}**: result {info['result']}, commit `{info['commit']}`, arm {info['arm']}, "
                       f"method {info['method']}" + (f"<br>refused on the robot: {info['refused']}" if info.get("refused") else ""))
             ja.append(f"記録 **{info['name']}**：結果 {info['result']}、commit `{info['commit']}`、腕 {info['arm']}、"
-                      f"方式 {info['method']}" + (f"<br>g1 で断られた理由：{info['refused']}" if info.get("refused") else ""))
+                      f"方式 {info['method']}" + (f"<br>G1 で断られた理由：{info['refused']}" if info.get("refused") else ""))
         en.append(f"Start pose: {start_en} · code: {commit} · calculated in {r.get('calc_s', '-')} s")
         ja.append(f"始める姿勢：{r['start']}　コード：{commit}　計算 {r.get('calc_s', '-')} s")
         if r["hands_changed"]:
             en.append("**Finger angles / forces changed** (not the robot's)")
-            ja.append("**指の角度・力を変えた試し**（g1 とは違う）")
+            ja.append("**指の角度・力を変えた試し**（G1 とは違う）")
         if r["time_scale"] != 1.0:
             en.append(f"**Motion time {r['time_scale']}x test** (not the robot's; real tracking lag not included)")
-            ja.append(f"**動作の時間 {r['time_scale']} 倍の試し**（g1 とは違う。実機の追従の遅れは入っていない）")
+            ja.append(f"**動作の時間 {r['time_scale']} 倍の試し**（G1 とは違う。実機の追従の遅れは入っていない）")
         if r["points_moved"]:
             en.append("**Moved blue spheres:** " + ", ".join(r["points_moved"]))
             ja.append("**青い球を動かした試し**：" + "、".join(r["points_moved"]))
         if not r["ok"]:
             en.append(f"### Refused (the robot's arm would not move either)\n`{r['reason']}`")
-            ja.append(f"### 断られる（g1 でも腕は動かない）\n`{r['reason']}`")
+            ja.append(f"### 断られる（G1 でも腕は動かない）\n`{r['reason']}`")
             return i18n.Text("\n\n".join(en), "\n\n".join(ja))
         total = r["steps"][-1]["t1"]
         en.append(f"### Passes (route {r.get('pre_route')}) · total {total:.1f} s")
@@ -612,7 +612,7 @@ class SlideGraspPanel:
             b = r["baseline"]
             en.append(f"As on the robot: {b['total']:.1f} s → this test {total:.1f} s ({total - b['total']:+.1f} s). "
                       f"Fastest arm joint {b['speed']:.2f} → {r['max_joint_speed']:.2f} rad/s")
-            ja.append(f"g1 と同じ動き方なら {b['total']:.1f} s → この試し {total:.1f} s（{total - b['total']:+.1f} s）。"
+            ja.append(f"G1 と同じ動き方なら {b['total']:.1f} s → この試し {total:.1f} s（{total - b['total']:+.1f} s）。"
                       f"腕の関節の一番速い所 {b['speed']:.2f} → {r['max_joint_speed']:.2f} rad/s")
         rows = {x["label"]: x for x in r["rows"]}
         te = ["| Stage | Time s | Moving / waiting s | Distance to table |", "|---|---|---|---|"]
@@ -640,7 +640,7 @@ class SlideGraspPanel:
         ja.append("戻る動き（すべらせた後から）：" + ("通る" if rest.get("ok") else f"断られる `{rest.get('reason')}`"))
         en.append("Distances use the public model's part shapes (negative = inside the table top); stricter than the "
                   "robot's own check of the hand point only. The real hand can sink 1.5–4 cm.")
-        ja.append("距離は公開モデルの部品の形で測った値（天板の中に入ると負）。手の基準点だけを見る g1 の確認より厳しめ。"
+        ja.append("距離は公開モデルの部品の形で測った値（天板の中に入ると負）。手の基準点だけを見る G1 の確認より厳しめ。"
                   "実機の手は 1.5〜4 cm 沈むことがある。")
         return i18n.Text("\n\n".join(en), "\n\n".join(ja))
 
@@ -651,7 +651,7 @@ class SlideGraspPanel:
             return
         if not self.res["ok"]:
             self.md_now.content = tr("**Nothing to play:** the robot's calculation refuses this scene (see 6. Result)",
-                                     "**再生できる動きがない**：この場面では g1 の計算で断られる（理由は「6. 結果」）")
+                                     "**再生できる動きがない**：この場面では G1 の計算で断られる（理由は「6. 結果」）")
             return
         self.playing = not self.playing
         if self.playing and self.sl_t.value >= self.sl_t.max - 1e-6:

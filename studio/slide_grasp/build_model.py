@@ -1,6 +1,6 @@
 """表示用のロボットモデル models/g1_inspire.urdf を作る（1 回だけ。app.py が無ければ自動で呼ぶ）。
 
-体：models/g1_29dof.urdf（Unitree の公開データ。g1 の URDF と同じ中身であることを確認済み 2026-11-01）
+体：models/g1_29dof.urdf（Unitree の公開データ。G1 の URDF と同じ中身であることを確認済み 2026-11-01）
 手：models/g1_29dof_rev_1_0_with_inspire_hand_DFQ.urdf の Inspire ハンド（L_*/R_* の部品）を、
     体の URDF の手首（*_wrist_yaw_link）に付け替える。体の URDF のゴムの手（*_rubber_hand）は外す。
 出典：https://github.com/unitreerobotics/unitree_ros  robots/g1_description（BSD-3-Clause）

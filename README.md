@@ -1,6 +1,6 @@
-# G1 Upper-Body Motion Studio (G1)
+# G1 Upper-Body Motion Studio
 
-Design, preview, save and replay upper-body motions (both 7-DOF arms + Inspire hands) on G1.
+Design, preview, save and replay upper-body motions (both 7-DOF arms + Inspire hands) on the G1.
 You edit in a browser; the robot replays exactly what the preview showed.
 
 <p align="center">
@@ -38,7 +38,7 @@ Videos (MP4): [Build](media/build.mp4) · [Sequence](media/sequence.mp4) · [Who
 | `studio/editor.py` | 3D web editor on the PC, **http://localhost:8080** (`./run_ui.sh`) | never |
 | `g1/player.py` | replays a saved sequence through `rt/arm_sdk` | yes (you run it) |
 | `g1/hands_test.py` | opens/closes one Inspire hand to confirm port and direction | hands only |
-| `g1/g1_agent.py` | on G1: runs `g1/player.py` for an editor on a PC (remote mode, port 8090) | through the player |
+| `g1/g1_agent.py` | on the G1: runs `g1/player.py` for an editor on a PC (remote mode, port 8090) | through the player |
 
 Sequences are JSON files in `sequences/` (dense joint trajectories, radians, pelvis frame). Whole-body designs
 (legs, waist, arms) are simulation only, in `wholebody/`, and can never be played.
@@ -48,15 +48,15 @@ Sequences are JSON files in `sequences/` (dense joint trajectories, radians, pel
 |---|---|---|
 | `core/` | config, robot model (`g1_core`, `fingers`), scene, sequence format + checks, collision, hand mapping | PC **and** G1 |
 | `g1/` | `player.py` (the only program that commands the arms), `g1_agent.py`, `robot_runner.py`, `hands_test.py` | G1 (the PC uses `robot_runner`) |
-| `studio/` | the editor, timeline, whole body, legs, balance, grasp export, motor temps, `web/`, the Slide grasp tab and its simulator (`slide_grasp/`), EN \| JP (`i18n.py`, `ja_catalog.py`) | PC only, never deployed to G1 |
+| `studio/` | the editor, timeline, whole body, legs, balance, grasp export, motor temps, `web/`, the Slide grasp tab and its simulator (`slide_grasp/`), EN \| JP (`i18n.py`, `ja_catalog.py`) | PC only, never deployed to the G1 |
 | `model/` | Unitree's `g1_description`: the two URDFs + the 61 meshes they use (31 MB, `model/README.md`) | both |
 | `third_party/` | `inspire_hand` (hand driver, copied from humanoid-g1; `third_party/README.md`) | G1 |
 | `sequences/`, `tests/` | saved arm sequences; tests (no hardware needed) | both (tests: PC) |
-| `deploy/` | `deploy_g1.sh`: the robot side to G1 as a snapshot (*Deploying to G1*) | PC |
+| `deploy/` | `deploy_g1.sh`: the robot side to the G1 as a snapshot (*Deploying to the G1*) | PC |
 
 `core/` never imports from `g1/` or `studio/`, and `g1/` never imports from `studio/`: the robot needs only
 `core/` + `g1/` + `model/` + `third_party/` + `sequences/`.
-On G1, `g1_stack/env.sh` must be sourced (`G1_STACK`: E-STOP file, agent token, grasp folder). Run programs from the repo root, either as files
+On the G1, `g1_stack/env.sh` must be sourced (`G1_STACK`: E-STOP file, agent token, grasp folder). Run programs from the repo root, either as files
 (`python g1/player.py ...`) or as modules (`python -m g1.player ...`).
 
 ## Branches and setup
@@ -69,44 +69,44 @@ On G1, `g1_stack/env.sh` must be sourced (`G1_STACK`: E-STOP file, agent token, 
 CI (`.github/workflows/ci.yml`) runs the tests on Python 3.8 (the robot's) on every push and pull
 request; `develop_g1` is built only where the repo's Actions variable `BUILD_G1` is `true`.
 
-**The editor runs on your PC** and reaches the robot through `g1/g1_agent.py` on G1 (`MOTION_STUDIO_ROBOT`
+**The editor runs on your PC** and reaches the robot through `g1/g1_agent.py` on the G1 (`MOTION_STUDIO_ROBOT`
 defaults to `remote`). `MOTION_STUDIO_ROBOT=local` runs the editor and the player on the same machine instead.
 
 **Where what lives**
 | | PC (laptop) | G1 |
 |---|---|---|
-| Code | this repo (you work here: editor, Whole body, all sequences / whole-body files) | a deployed snapshot of the robot side (*Deploying to G1*) |
+| Code | this repo (you work here: editor, Whole body, all sequences / whole-body files) | a deployed snapshot of the robot side (*Deploying to the G1*) |
 | Runs | `python studio/editor.py` → http://localhost:8080 (+ timeline :8083) | `python g1/g1_agent.py` in tmux (:8090) |
 | Needs | Python ≥ 3.8 + `requirements-pc.txt`, the token file. **No ROS, no Unitree SDK** | *Setup on the robot* and the token file |
 
 **First-time setup**
 1. **PC**: this repo, then *Running on a PC* below (Python packages; the robot model is in `model/`).
-2. **G1**: `deploy/deploy_g1.sh` from the PC (see *Deploying to G1*).
-3. **Token** (once): `secrets/motion_agent.token`, the same file on G1 and on the PC; `secrets/` is
+2. **G1**: `deploy/deploy_g1.sh` from the PC (see *Deploying to the G1*).
+3. **Token** (once): `secrets/motion_agent.token`, the same file on the G1 and on the PC; `secrets/` is
    git-ignored. How to make it: `secrets/README.md`.
 
 **Every session**
 1. G1: `cd ~/Workspace/prashant/g1_stack/apps/g1-motion-studio && ./run_robot.sh` (the agent in tmux;
    `./run_robot.sh status | attach | stop`).
 2. PC: `./run_ui.sh`: the editor on http://localhost:8080 (Ctrl+C stops it; `--no-sim` skips the Slide grasp
-   tab's humanoid-g1 lookup). The Robot tab shows the connection to G1.
+   tab's humanoid-g1 lookup). The Robot tab shows the connection to the G1.
 
 Details: *Running on a PC* and *Remote mode* below.
 
-## Deploying to G1
-G1 does not hold a repo: it gets a **snapshot** of the robot side (`core/ g1/ model/ third_party/ sequences/`)
+## Deploying to the G1
+The G1 does not hold a repo: it gets a **snapshot** of the robot side (`core/ g1/ model/ third_party/ sequences/`)
 of the committed HEAD, plus a `DEPLOYED` file naming the commit. Edit only in the repo, then deploy again.
 ```
-deploy/deploy_g1.sh --dry-run    # what would change on G1
+deploy/deploy_g1.sh --dry-run    # what would change on the G1
 deploy/deploy_g1.sh              # deploy (G1_HOST / G1_DIR override the target)
 ```
 It refuses with uncommitted changes, from a checkout without `git config robotg1.deploy true`, or while `player.py` /
-`g1_agent.py` run on G1. Code folders are mirrored exactly; `sequences/` is only added to. The first deploy
+`g1_agent.py` run on the G1. Code folders are mirrored exactly; `sequences/` is only added to. The first deploy
 moves an old git checkout aside (`g1-motion-studio.repo-backup-<date>`). After a deploy that changes hand or
 arm handling, run `python g1/hands_test.py --side right` (and left) with someone watching before any Play.
 
 ## Setup on the robot
-G1 already has all of this in the g1_stack environment: `source ~/Workspace/prashant/g1_stack/env.sh`.
+The G1 already has all of this in the g1_stack environment: `source ~/Workspace/prashant/g1_stack/env.sh`.
 On another G1 (Jetson, Ubuntu 20.04, Python >= 3.8), set up the robot side once:
 1. **CycloneDDS** (the DDS the G1 speaks), C library from the `releases/0.10.x` line of
    https://github.com/eclipse-cyclonedds/cyclonedds (G1: `0.10.5-7-g5041f356`), built and installed;
@@ -114,14 +114,14 @@ On another G1 (Jetson, Ubuntu 20.04, Python >= 3.8), set up the robot side once:
 2. **unitree_sdk2_python** (`unitree_sdk2py`: `rt/lowstate`, `rt/arm_sdk`, LowCmd CRC), from
    https://github.com/unitreerobotics/unitree_sdk2_python (G1: commit `a035ade`, version 1.0.1):
    `git clone https://github.com/unitreerobotics/unitree_sdk2_python && cd unitree_sdk2_python &&
-   CYCLONEDDS_HOME=... pip install -e .` (installs the `cyclonedds` Python binding, 0.10.2 on G1).
+   CYCLONEDDS_HOME=... pip install -e .` (installs the `cyclonedds` Python binding, 0.10.2 on the G1).
    Its README has the details and the G1 examples.
 3. **Python packages**: `pip install -r requirements-pc.txt fastapi uvicorn pyserial` (pinocchio 3.7.0 and
-   coal 3.0.1 with their libraries pinned, as on G1). On Python 3.8, pin 3.7.0 uses a 3.9-only type hint:
-   apply `patch -p1 -d "$(python -c 'import sysconfig; print(sysconfig.get_paths()["purelib"])')" < setup/pinocchio-3.7.0-py38.patch` once after installing (G1's g1_stack carries the same patch).
-4. **Code**: `deploy/deploy_g1.sh` from the PC (*Deploying to G1*). The robot model (`model/`) and the
+   coal 3.0.1 with their libraries pinned, as on the G1). On Python 3.8, pin 3.7.0 uses a 3.9-only type hint:
+   apply `patch -p1 -d "$(python -c 'import sysconfig; print(sysconfig.get_paths()["purelib"])')" < setup/pinocchio-3.7.0-py38.patch` once after installing (the G1's g1_stack carries the same patch).
+4. **Code**: `deploy/deploy_g1.sh` from the PC (*Deploying to the G1*). The robot model (`model/`) and the
    hand driver (`third_party/inspire_hand`) come with it; nothing else to download.
-5. **Hands**: Inspire RH56DFQ on USB serial; the default ports are G1's by-id names (`core/config.py`),
+5. **Hands**: Inspire RH56DFQ on USB serial; the default ports are the G1's by-id names (`core/config.py`),
    `LEFT_HAND_PORT` / `RIGHT_HAND_PORT` override them. Check with `python g1/hands_test.py --side right`.
 
 Run the tests on the PC: `python -m pytest` (no robot needed; `pytest` and `httpx` for the agent tests).
@@ -152,14 +152,14 @@ Run the tests on the PC: `python -m pytest` (no robot needed; `pytest` and `http
      the status line says why (and when, for a collision). **Undo** / **Redo** keep the last 20 edits.
      The card also sets the hand at the end of the block, *Drag its point in 3D* (block end points: red =
      right lane, blue = left; clicking one also selects it), *Take robot's arm pose* (that block ends at
-     G1's measured arm pose) and **Delete**. **Play preview** shows a green playhead on the timeline.
+     the G1's measured arm pose) and **Delete**. **Play preview** shows a green playhead on the timeline.
      The timeline is a small page the editor serves on port **8083** (`config.TIMELINE_PORT`) and shows
      inside the panel; open the editor by the robot's IP and both ports must be reachable.
    - *File:* Save (asks before overwriting), Load selected, **Delete selected** (asks first: "Delete 'NAME'?
      This removes sequences/NAME.json."; what is open in the editor stays). Saved files hold the compiled steps
      the player runs plus the editable timeline; older files without a timeline still load (each old step
      becomes blocks back to back).
-   - **Home:** the default home is G1's own default arm position (elbows ~56°, measured 2026-10-22).
+   - **Home:** the default home is the G1's own default arm position (elbows ~56°, measured 2026-10-22).
      If the arms rest elsewhere, press **Use robot pose as home** (Robot panel); the player refuses a start
      offset above 60°.
 2. **Check:** `python g1/player.py sequences/NAME.json --iface eth0 --dry-run` — validates, reads the
@@ -169,16 +169,16 @@ Run the tests on the PC: `python -m pytest` (no robot needed; `pytest` and `http
    `--no-hands`, `--no-return`, `--hold-at-end 60` (Ctrl+C releases), `--speed 0.25..1.0`, `--force-start`, `--sim` (unitree_mujoco, not installed yet).
 
 ## Table
-Build tab → **Table**: a table in front of G1, drawn in 3D and checked like G1's own body.
-- Top 60 cm wide (across G1, y) x 35 cm deep (x), 3 cm slab, four legs (drawn only).
+Build tab → **Table**: a table in front of the G1, drawn in 3D and checked like the G1's own body.
+- Top 60 cm wide (across the G1, y) x 35 cm deep (x), 3 cm slab, four legs (drawn only).
 - **Show table** (default on; off = not drawn, not checked), **Height** floor to the top surface (50–120 cm,
   default 76.5), **Near edge from waist** (pelvis origin to the near edge along x, 10–60 cm, default 25),
   **Shift** left (+) / right (−) (±30 cm, default 0). The panel shows where the top is in the pelvis frame.
 - Heights are from the floor; the editor works in the pelvis frame, so it uses **Pelvis above floor**
-  (Robot → Settings, default 70.8 cm = G1's odometry standing in walk mode, 2026-10-28;
+  (Robot → Settings, default 70.8 cm = the G1's odometry standing in walk mode, 2026-10-28;
   `config.PELVIS_HEIGHT`). **Check it once with a tape** (floor to the pelvis origin). One value for
   everything: the floor grid, the centre-of-mass view (shadow and support outline) and the table, so the
-  table legs stand on the grid. Changing the field moves all of them. The URDF at G1's measured leg
+  table legs stand on the grid. Changing the field moves all of them. The URDF at the G1's measured leg
   angles puts the soles 76.3 cm below the pelvis, so the drawn feet end ~5 cm under the grid until the
   tape settles it (Live joints shows "Pelvis … above the soles").
 - Arm links and hands must stay **≥ 1 cm from the table top** (`SCENE_MARGIN`; legs are not checked).
@@ -206,12 +206,12 @@ heights still use the 4.5 cm radius (`HAND_CAPSULE_RADIUS`) with the hand model;
 decided by the hand's real shape (an open hand pointing down reaches 14 cm below the palm centre, a closed one 7 cm).
 - Typical sizes, editable under **Target size**: water bottle (500 ml) cylinder 6.5 cm across x 21 cm,
   chips bag lying flat 15 cm deep x 22 cm across x 5 cm tall, ball 5 cm
-  (`config.TARGET_SIZES`). **Target yaw** turns it about the vertical (0 = facing G1, ±90°).
+  (`config.TARGET_SIZES`). **Target yaw** turns it about the vertical (0 = facing the G1, ±90°).
   Changing the type or size keeps its bottom where it was.
 - **Plan pick can take a while** on the Jetson (valid picks 3–80 s: it tries every arm / approach / hand
   orientation). The status line shows progress ("trying right/side (14 of 42)") and **Cancel planning**
   stops it; a safety limit gives up after 3 min (`config.PICK_TIME_LIMIT_S`).
-- Starts **standing on the table top**, 10 cm behind the near edge, y = −0.20 (right of G1).
+- Starts **standing on the table top**, 10 cm behind the near edge, y = −0.20 (right of the G1).
   **Target centre xyz** and the green gizmo move it freely (x, y, z); **Place on table** stands it on the
   table top again (x, y kept). The line under it says whether it stands on the table, floats above it or
   sits inside it. The table does not carry it along when the table moves.
@@ -229,7 +229,7 @@ The 3D model, the centre of mass and the collision check use Unitree's G1 with *
   so picks, exports and recorded sequences keep their positions.
 - **Fingers follow the hand value** (1 open, 0 closed) in the editor pose, Play preview, the timeline (the
   block end shows its hand) and the live view while a run drives the hands (the hands are not measured: with
-  **Use hands** off, or in the read-only live view, they are drawn open). The six driven joints use G1's
+  **Use hands** off, or in the read-only live view, they are drawn open). The six driven joints use the G1's
   driver convention (`core/hands.py`, humanoid-g1 `hand_actions`): register 1000 = open, 0 = closed for little,
   ring, middle, index, thumb bend and thumb rotation, and "closed" keeps the thumb rotation at 150 (across the
   palm). A register value maps linearly onto the URDF joint's limits (1000 = straight, 0 = fully bent); the
@@ -250,7 +250,7 @@ The 3D model, the centre of mass and the collision check use Unitree's G1 with *
 
 ## Whole body (simulation only)
 The **Whole body** tab designs and simulates whole-body sequences (all 29 joints: legs, waist, arms) with a
-balance check on every frame. **There is no robot code in it**: nothing can be played on G1. Files go to
+balance check on every frame. **There is no robot code in it**: nothing can be played on the G1. Files go to
 `wholebody/<name>.json` (`"kind": "wholebody"`); `sequence.validate_sequence` refuses them, so `g1/player.py`, the
 arm server's grasp export and the arm editor's file list never open one.
 
@@ -285,7 +285,7 @@ The readout shows the pose (pelvis height, CoM margin, the first problem) and th
 worst frame, lowest pelvis, peak speeds); the support outline is green, red below the 2 cm margin.
 
 How it is simulated (`studio/legs.py`, `studio/wholebody.py`):
-- **Floor frame**: G1 standing at `STANDING_LEGS` with both soles on z = 0, pelvis above x = y = 0. At these
+- **Floor frame**: the G1 standing at `STANDING_LEGS` with both soles on z = 0, pelvis above x = y = 0. At these
   measured angles the URDF soles are ~2.5 deg pitched in the pelvis frame, so standing the pelvis leans ~2.5 deg
   forward (as a standing G1's IMU shows) and stands **0.761 m** above the soles. The feet never move: for any
   leg angles the pelvis is placed where both soles best match the stance, and how far they are off is the feet
@@ -299,10 +299,10 @@ How it is simulated (`studio/legs.py`, `studio/wholebody.py`):
 - **Leg collision shapes**: hips, thighs (hip yaw link), shins (knee link) and ankle pitch links are meshes;
   a **foot has no shape** in the URDF, only its four 5 mm sole spheres, so foot vs foot or foot vs the other
   shin is not seen. Pairs already touching while standing (e.g. thigh vs pelvis) are never checked.
-- **Speed**: ~5 ms per frame on G1's Jetson (CoM + collision + floor + feet); a 10 s sequence is ~3 s to
+- **Speed**: ~5 ms per frame on the G1's Jetson (CoM + collision + floor + feet); a 10 s sequence is ~3 s to
   check, and unchanged moves are not checked again.
 
-## Slide grasp (simulation only)
+## Slide grasp (simulation only, optional)
 The **Slide grasp** tab simulates humanoid-g1's slide grasp on this PC with the arm server's own code; nothing
 here moves the robot. The calculation runs in a separate process (`studio/slide_grasp/worker.py`), so its
 stand-ins for pinocchio / pink / serial never touch the editor.
@@ -316,8 +316,10 @@ stand-ins for pinocchio / pink / serial never touch the editor.
    forces, distance to the table), camera presets. **Result**: passes / refused (the robot's own reason), per stage
    times and table distance. **Export summary** writes `studio/slide_grasp/out/brief_*`.
 
-Needs a humanoid-g1 checkout: `G1SIM_HUMANOID_REPO`, else `../humanoid-g1`, else G1's copy through `~/robot`
-(`run_ui.sh` mounts it), and matplotlib. Without them the tab says what is missing.
+**Optional:** this tab needs a humanoid-g1 checkout (the arm-server code, not included in this repo):
+`G1SIM_HUMANOID_REPO`, else `../humanoid-g1`, else the G1's copy through `~/robot` (`run_ui.sh` mounts it), and
+matplotlib. Without them the tab shows *Not available* and says what is missing; the editor, whole body, checks
+and Robot tab work the same.
 
 ## Language (EN | JP)
 The **EN | JP** switch at the top of the panel changes every label, hint, tab, option and fixed text at once
@@ -332,7 +334,7 @@ The editor can start `g1/player.py` for you; the player still does every check a
 3. Build or load the sequence; check it with **Play preview**.
 4. Set **Speed** (0.25 first), **Use hands** (off until the hands are fitted), **Return to start**.
    **Hold at end (max 60 s)** keeps the arms at the last pose until **STOP robot** (or 60 s), instead of
-   returning. Whatever the choice, the run ends by handing the arms back to G1's controller over 3 s,
+   returning. Whatever the choice, the run ends by handing the arms back to the G1's controller over 3 s,
    which brings them to the default pose; STOP does the same.
 5. **Dry run** — the log shows measured vs first-sample angles and the start offset. **Play on robot** is
    enabled only after a successful dry run of exactly this sequence and these options; any change needs a new
@@ -349,7 +351,7 @@ The editor can start `g1/player.py` for you; the player still does every check a
 
 ## Running on a PC (Ubuntu / macOS / Windows via WSL)
 The editor and the Whole body tab run on any PC with Python ≥ 3.8; nothing in them needs the Unitree SDK,
-the hands driver or `systemctl` (only `g1/player.py` does, and it stays on G1). Robot actions then go
+the hands driver or `systemctl` (only `g1/player.py` does, and it stays on the G1). Robot actions then go
 through the G1 agent (*Remote mode*); without it the Robot tab just says "not connected".
 1. Code: clone this repo.
 2. Python: `python3 -m venv .venv && . .venv/bin/activate && pip install -r requirements-pc.txt`
@@ -370,24 +372,24 @@ through the G1 agent (*Remote mode*); without it the Robot tab just says "not co
 Two ways to run, chosen by `MOTION_STUDIO_ROBOT` when the editor starts (the Robot tab's first line shows
 which, and in remote mode the connection, agent version, G1 busy / idle, web E-STOP, g1-armserver,
 hand ports and when rt/lowstate was last seen):
-- **remote** (default on this branch): editor on the PC, robot through `g1/g1_agent.py` on G1.
-- **local**: everything on G1; the editor starts `g1/player.py` itself.
-- **remote**: the editor on a PC; `g1/g1_agent.py` on G1 starts `g1/player.py` there. Dry run, Play,
+- **remote** (default on this branch): editor on the PC, robot through `g1/g1_agent.py` on the G1.
+- **local**: everything on the G1; the editor starts `g1/player.py` itself.
+- **remote**: the editor on a PC; `g1/g1_agent.py` on the G1 starts `g1/player.py` there. Dry run, Play,
   STOP, Read pose / Take robot pose and Live robot view work as in local mode, with the same dialogs.
 
 | Setting (environment) | Default | |
 |---|---|---|
 | `MOTION_STUDIO_ROBOT` | `remote` | `local` or `remote` |
-| `G1_HOST` | `192.168.2.207` (`DEFAULT_G1_HOST` in `core/config.py`) | G1's Wi-Fi address, used by the editor, `run_ui.sh` and `deploy/deploy_g1.sh`; when G1 moves, change that one line |
-| `MOTION_STUDIO_AGENT` | `http://<G1_HOST>:8090` | the agent on G1 |
+| `G1_HOST` | `192.168.2.207` (`DEFAULT_G1_HOST` in `core/config.py`) | the G1's Wi-Fi address, used by the editor, `run_ui.sh` and `deploy/deploy_g1.sh`; when the G1 moves, change that one line |
+| `MOTION_STUDIO_AGENT` | `http://<G1_HOST>:8090` | the agent on the G1 |
 | `MOTION_STUDIO_AGENT_TOKEN_FILE` | `secrets/motion_agent.token` | the shared token (PC and G1) |
 | `MOTION_STUDIO_MODEL_DIR` | `model/` | another g1_description folder (optional) |
 
-**Token**: `secrets/motion_agent.token`, the same file on G1 (in the deployed folder) and on the PC (in this
-repo). `secrets/` is git-ignored, so it never reaches GitHub; deploys never touch it. Make it once on G1 and
+**Token**: `secrets/motion_agent.token`, the same file on the G1 (in the deployed folder) and on the PC (in this
+repo). `secrets/` is git-ignored, so it never reaches GitHub; deploys never touch it. Make it once on the G1 and
 copy it to the PC (`secrets/README.md`):
 ```
-cd ~/Workspace/prashant/g1_stack/apps/g1-motion-studio && mkdir -p secrets     # on G1
+cd ~/Workspace/prashant/g1_stack/apps/g1-motion-studio && mkdir -p secrets     # on the G1
 python3 -c 'import secrets; print(secrets.token_hex(32))' > secrets/motion_agent.token && chmod 600 secrets/motion_agent.token
 scp unitree@192.168.2.207:Workspace/prashant/g1_stack/apps/g1-motion-studio/secrets/motion_agent.token secrets/   # on the PC
 chmod 600 secrets/motion_agent.token
@@ -395,7 +397,7 @@ chmod 600 secrets/motion_agent.token
 The agent refuses to start without the file, with a token shorter than 32 characters, or with a file others
 can read.
 
-**Start the agent on G1** (by hand, inside tmux, so a closed SSH session does not end it):
+**Start the agent on the G1** (by hand, inside tmux, so a closed SSH session does not end it):
 ```
 tmux new -s motion-agent
 source ~/Workspace/prashant/g1_stack/env.sh
@@ -413,7 +415,7 @@ speed, collision, start offset, g1-armserver, the arm lock, the sha256 of the co
 - **One editor at a time**: the first editor's stream holds the agent; a second is refused until the first
   disconnects (or is silent for 3 s, `AGENT_SESSION_TIMEOUT_S`).
 - **Dry run** uploads the editor's run file (its sha256 checked on both sides); the agent saves it as
-  `sequences/.robot_run_agent_*.json` on G1, runs the player's dry run with G1's real start pose and
+  `sequences/.robot_run_agent_*.json` on the G1, runs the player's dry run with the G1's real start pose and
   answers its output and a signature. **Play** names that upload, its sha256 and the signature; the
   agent builds the player's command line itself (speed, hands, return / hold only; never `--force-start`).
 - Play is refused while the player runs, while the **web E-STOP is latched** (`config/estop.json`, read as
@@ -444,7 +446,7 @@ frame: the arm server reaches it with a smooth joint move (any exported sequence
 | home | `<side>_home.json` (`right_home`, `left_home`) | sequence | **no object**; ends at the arm server's idle pose (the arm server blends into its start from any stage) |
 
 1. Build the path for ONE arm (only that arm may move) and press Save as usual.
-2. Choose **Object** (bottle / chips; greyed out for home), **Side** (where the object is, seen from G1:
+2. Choose **Object** (bottle / chips; greyed out for home), **Side** (where the object is, seen from the G1:
    right = right arm + right hand) and **Role**; the panel shows the file name, e.g. `bottle_right_approach.json`
    or `right_home.json`.
 3. **Export for grasp** writes the current sequence (what Save writes) to `$G1_STACK/assets/grasp_sequences/`
@@ -459,7 +461,7 @@ Nothing is written unless all checks pass (`studio/grasp_export.py`; the arm ser
   when the sequence has one (≥ 1 cm from the top);
 - per role: an approach starts within 0.35 rad of the arm server's idle pose (the arm server refuses
   farther; `config.ARM_SERVER_IDLE`, copied from humanoid-g1 `arm_positions.py` IdlePosition); a home ends
-  at idle (that arm within 0.05 rad); an approach, carry and serve end in front of G1 (palm centre
+  at idle (that arm within 0.05 rad); an approach, carry and serve end in front of the G1 (palm centre
   x ≥ 0.10 m) and on its side (right: y ≤ +0.05 m, left: y ≥ −0.05 m), so an arm never reaches across;
 - **stage paths**: the arm server has no collision model and moves between stages with a joint move, so
   the moves the exported file takes part in are checked here, as a straight line in joint space (both arms,
@@ -491,7 +493,7 @@ from; null if never saved) and `exported` (time). It is written to a temporary f
 - [x] DDS interface: `eth0` holds 192.168.123.164 (dry run read `rt/lowstate` on it).
 - [ ] `rt/lowstate` arm angles match the preview at rest (compare the dry-run printout with the sliders).
 - [ ] Inspire hands fitted; `python g1/hands_test.py --side right` (and left): correct hand moves, opens
-      fully, closes to a fist. Ports default to G1's by-id names (`core/config.py`, same as
+      fully, closes to a fist. Ports default to the G1's by-id names (`core/config.py`, same as
       `g1_stack/config/humanoid-g1.env`); `LEFT_HAND_PORT`/`RIGHT_HAND_PORT` override them. Report a reversed direction.
 - [ ] `TCP_OFFSET` (0.12 m along the hand) measured from the wrist to the palm centre.
 - [ ] Hand model matches the real hand: fingers open/close and the thumb rotates across the palm as in the
@@ -504,7 +506,7 @@ from; null if never saved) and `exported` (time). It is written to a temporary f
 - [ ] Ctrl+C during motion releases the arms smoothly.
 - [ ] Remote mode (agent in tmux, editor on the PC): status, live view, read pose, dry run, a short play,
       STOP; then pull the PC's Wi-Fi during a slow play: the arms release within ~1 s.
-- [ ] URDF revision: `model/g1_29dof_rev_1_0*.urdf`; confirm G1 is rev 1.0.
+- [ ] URDF revision: `model/g1_29dof_rev_1_0*.urdf`; confirm the G1 is rev 1.0.
 
 ## G1 differences from the original spec
 - Python: the g1_stack venv (3.8), not a separate conda 3.10 environment.
@@ -522,9 +524,9 @@ from; null if never saved) and `exported` (time). It is written to a temporary f
 | `unitree_sdk2py` | [unitree_sdk2_python](https://github.com/unitreerobotics/unitree_sdk2_python) | BSD-3-Clause | installed on the robot: `g1/player.py` (DDS, LowCmd, CRC) |
 | Arm gains `KP_ARM`, `KD_ARM`, `KP_WRIST` | unitree_sdk2_python `example/g1/high_level/g1_arm7_sdk_dds_example.py` | BSD-3-Clause | `core/config.py` |
 | CycloneDDS + Python binding | [eclipse-cyclonedds](https://github.com/eclipse-cyclonedds) | EPL-2.0 or EDL-1.0 | under `unitree_sdk2py` |
-| Inspire hand driver | humanoid-g1 `inspire_hand/`, commit `e3154c2` | none stated | copied unchanged into `third_party/inspire_hand` (`third_party/README.md`) |
-| Arm-server idle pose and waist gains | humanoid-g1 `upper_body/arm_positions.py` (IdlePosition), `arm_control_3.py` | none stated | `Q_REST`, `ARM_SERVER_IDLE`, `WAIST_KP`/`WAIST_KD` in `core/config.py` |
-| `setup/pinocchio-3.7.0-py38.patch` | a 3-line change to pinocchio 3.7.0's `shortcuts.py` type hints, as in G1's g1_stack | BSD-2-Clause (pinocchio) | lets pin 3.7.0 import on Python 3.8 |
+| Inspire hand driver | humanoid-g1 `inspire_hand/`, commit `e3154c2` (same author) | MIT, this repo's `LICENSE` | copied unchanged into `third_party/inspire_hand` (`third_party/README.md`) |
+| Arm-server idle pose and waist gains | humanoid-g1 `upper_body/arm_positions.py` (IdlePosition), `arm_control_3.py` (same author) | MIT, this repo's `LICENSE` | `Q_REST`, `ARM_SERVER_IDLE`, `WAIST_KP`/`WAIST_KD` in `core/config.py` |
+| `setup/pinocchio-3.7.0-py38.patch` | a 3-line change to pinocchio 3.7.0's `shortcuts.py` type hints, as in the G1's g1_stack | BSD-2-Clause (pinocchio) | lets pin 3.7.0 import on Python 3.8 |
 | Pinocchio, coal | [stack-of-tasks/pinocchio](https://github.com/stack-of-tasks/pinocchio), [coal-library/coal](https://github.com/coal-library/coal) | BSD-2-Clause, BSD | kinematics, IK, centre of mass, collision |
 | viser, yourdfpy, trimesh | [nerfstudio-project/viser](https://github.com/nerfstudio-project/viser), [clemense/yourdfpy](https://github.com/clemense/yourdfpy), [mikedh/trimesh](https://github.com/mikedh/trimesh) | Apache-2.0, MIT, MIT | the editor's 3D view, URDF and mesh loading |
 | FastAPI, uvicorn, websockets | fastapi, encode/uvicorn, python-websockets | MIT, BSD-3-Clause, BSD-3-Clause | the G1 agent and the editor's link to it |
@@ -532,6 +534,10 @@ from; null if never saved) and `exported` (time). It is written to a temporary f
 
 Files copied into this repo keep their upstream content and license; installed packages are not
 redistributed here.
+
+## License
+MIT (`LICENSE`). The robot model in `model/` keeps its own license (BSD-3-Clause, `model/LICENSE`);
+`third_party/inspire_hand` comes from the author's humanoid-g1 and is MIT as well.
 
 ## Troubleshooting
 | Symptom | Fix |
@@ -544,13 +550,13 @@ redistributed here.
 | Player: "g1-armserver is running" | stop it from WebApp Menu → Modules |
 | Player: "no rt/lowstate" | robot on? `--iface` is the interface with 192.168.123.164 (`ip addr`) |
 | Player: start offset above 60° | move the arms closer to the first pose, rebuild with a home near rest, or `--force-start` |
-| Robot tab: "remote ... not connected" | agent running in tmux on G1? `MOTION_STUDIO_AGENT` URL / port 8090 reachable from the PC? |
-| "token refused" / agent answers 401 | the PC and G1 token files differ; copy G1's file again |
+| Robot tab: "remote ... not connected" | agent running in tmux on the G1? `MOTION_STUDIO_AGENT` URL / port 8090 reachable from the PC? |
+| "token refused" / agent answers 401 | the PC and G1 token files differ; copy the G1's file again |
 | "another client is connected" | another editor holds the agent; close it (freed 3 s after it goes silent) |
 | Agent will not start: token file | create it as in *Remote mode*, `chmod 600` |
 | "frequent overruns" after a run | set `CONTROL_HZ = 100` in `core/config.py` |
 
-Measured on G1 (2026-10-22): IK 8–9 ms per full solve from a nearby start (200/200 round trips per arm
+Measured on the G1 (2026-10-22): IK 8–9 ms per full solve from a nearby start (200/200 round trips per arm
 within 1 mm / 0.5°); collision check 3.0 ms per pose (430 pairs); control loop at 250 Hz with no overruns
 (fake I/O; re-check after the first real run). With the hand model (2026-10-28, same poses): 3.8 instead of
 2.9 ms per random pose, 1.3 instead of 1.05 ms per collision-free pose near home (1364 pairs, the hand pairs

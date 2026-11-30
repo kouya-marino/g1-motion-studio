@@ -1,4 +1,4 @@
-"""G1 シミュレーターの画面（ブラウザ）。ロボットは動かさない。g1 にも接続しない（PC のファイルだけを読む）。
+"""G1 シミュレーターの画面（ブラウザ）。ロボットは動かさない。G1 にも接続しない（PC のファイルだけを読む）。
 
 起動（リポジトリの一番上のフォルダで）：
   python .local-docs/g1sim/app.py
@@ -46,13 +46,13 @@ REC_FIELDS = [("near_x", "テーブル手前の端 x", 0.20, 0.005, "slide.plan.
               ("bag_top", "袋の上面の高さ z", 0.906, 0.005, "plan.det.z（物体検出）")]
 # 記録に無い値：(キー, 名前, 初めの値, 刻み, (種類, 説明))
 EST_FIELDS = [("thick", "天板の厚さ", simcore.TABLE_THICK, 0.005,
-               ("推定", "g1 は測っていない。これより下の部品の点は、テーブルの下の空間として数えない")),
+               ("推定", "G1 は測っていない。これより下の部品の点は、テーブルの下の空間として数えない")),
               ("stand_dx", "ロボットの立ち位置 前後（前 +）", 0.0, 0.01,
                ("手入力", "0 = 記録のときの立ち位置。ロボットの代わりに、テーブルと袋を逆にずらして計算する")),
               ("stand_dy", "ロボットの立ち位置 左右（左 +）", 0.0, 0.01,
                ("手入力", "0 = 記録のときの立ち位置。ロボットの代わりに、テーブルと袋を逆にずらして計算する"))]
 MOTION_SHORT = {"no_hold": "待ちを無くす", "pass_through": "中継点を通り抜ける", "no_initial": "始めの 0.5 s を無くす"}
-TIME_SCALES = {"1.0 倍（g1 と同じ）": 1.0, "0.9 倍": 0.9, "0.8 倍": 0.8, "0.7 倍": 0.7, "0.6 倍": 0.6, "0.5 倍": 0.5}
+TIME_SCALES = {"1.0 倍（G1 と同じ）": 1.0, "0.9 倍": 0.9, "0.8 倍": 0.8, "0.7 倍": 0.7, "0.6 倍": 0.6, "0.5 倍": 0.5}
 FONT_SIZES = {"標準": 14.8, "大": 18.5, "特大": 22.0}     # 操作欄の基準の文字の大きさ（px）。viser の初期値は 14.8
 LABEL_SCALE = 1.0              # 3D の中の文字の大きさ
 
@@ -79,7 +79,7 @@ VIEWS = {"斜め後ろ": ((-1.6, -2.4, 1.75), (0.15, -0.05, 0.75)),
          "真上": ((0.05, -0.1, 2.6), (0.3, -0.1, 0.85))}
 
 
-# g1 の記録の区切り（英語）→ 日本語。区切りの名前は、その段階が「終わった」時刻に付く
+# G1 の記録の区切り（英語）→ 日本語。区切りの名前は、その段階が「終わった」時刻に付く
 LAP_JA = {"table measured": "テーブル計測", "plan checked": "計算", "(1) open": "(1) 開く",
           "above the pre point": "上げる→手前の上", "(2) thumb": "(2) 親指", "lowered": "下ろす", "slid in": "すべらせる",
           "(3) closed": "(3) 閉じる", "lifted": "持ち上げ", "camera True": "カメラ確認", "camera False": "カメラ確認",
@@ -139,7 +139,7 @@ def bag_mesh(det, table):
 
 
 def record_hand_commands(rec):
-    """記録の指の指令を、g1 が送った時刻に並べる：[(始め, 終わり, 6 個の値)]。
+    """記録の指の指令を、G1 が送った時刻に並べる：[(始め, 終わり, 6 個の値)]。
     指令を送ったのは、その段階の 1 つ前の区切りの時刻（例：(3) 閉じる は「すべらせる」が終わった時刻）。無ければ []"""
     if not rec:
         return []
@@ -156,13 +156,13 @@ def record_hand_commands(rec):
             continue
         out.append((tl[k - 1][0], tl[k][0], [float(v) for v in c]))
     out.sort(key=lambda o: o[0])
-    if out and tl:     # 最後の指令は記録の終わりまで続く（手のひらを上に向けるときは g1 が別に指を動かす）
+    if out and tl:     # 最後の指令は記録の終わりまで続く（手のひらを上に向けるときは G1 が別に指を動かす）
         out = [(a, (out[i + 1][0] if i + 1 < len(out) else tl[-1][0]), c) for i, (a, _b, c) in enumerate(out)]
     return out
 
 
 def chart_image(res, cl, rec, with_map=False):
-    """タイミングチャート：上から、計算（予定）、g1 の記録（実測）、テーブルとの距離。
+    """タイミングチャート：上から、計算（予定）、G1 の記録（実測）、テーブルとの距離。
     with_map：時刻 → 画像の横の位置の対応も返す（今の時刻の縦線を引くため）"""
     fig, (ax1, axa, axf, ax2) = plt.subplots(4, 1, figsize=(11, 9.0), gridspec_kw={"height_ratios": [1.3, 1, 0.8, 0.9]},
                                              sharex=True, dpi=110)
@@ -195,13 +195,13 @@ def chart_image(res, cl, rec, with_map=False):
                 ax1.text((t_prev + t) / 2, 0, f"{d:+.1f}s", ha="center", va="center", fontsize=9, fontweight="bold",
                          color="#ffe14d" if abs(d) >= DIFF_WARN_S else "white")
             t_prev = t
-        rows.append((0, "g1 の記録（実測）"))
+        rows.append((0, "G1 の記録（実測）"))
     ax1.set_yticks([r[0] for r in rows])
     ax1.set_yticklabels([r[1] for r in rows], fontsize=11)
     ax1.set_ylim(-1.2, 2.0)
-    # 指の角度：計算（設定した指令、実線）と g1 の記録（実測、点線）。記録は記録の腕の手
+    # 指の角度：計算（設定した指令、実線）と G1 の記録（実測、点線）。記録は記録の腕の手
     trace = (((rec or {}).get("raw") or {}).get("force_trace") or {}).get((rec or {}).get("arm") or "right") or {}
-    cmd = record_hand_commands(rec)      # g1 が実際に指令した時刻と値（記録の区切りから）
+    cmd = record_hand_commands(rec)      # G1 が実際に指令した時刻と値（記録の区切りから）
     for k, (name, col) in enumerate(zip(FINGERS, FINGER_COLORS)):
         if cmd:    # 記録があれば、指令は記録の時刻で描く（計算の時刻は記録とずれるので薄く）
             axa.step([c[0] for c in cmd] + [cmd[-1][1]], [c[2][k] for c in cmd] + [cmd[-1][2][k]], where="post",
@@ -314,74 +314,74 @@ class App:
                                           hint="マウスでも動かせる：左ドラッグで回す、ホイールで近づく、右ドラッグで中心をずらす")
         with g.add_folder("1. 記録から読む"):
             names = [os.path.basename(p) for p in self.records] or ["（記録が見つからない）"]
-            self.dd_rec = g.add_dropdown("g1 の記録", names, initial_value=names[0])
+            self.dd_rec = g.add_dropdown("G1 の記録", names, initial_value=names[0])
             self.bt_load = g.add_button("記録の袋・テーブル・引数を入れる")
-            self.bt_pull = g.add_button("g1 から新しい記録を取ってくる",
-                                        hint="tools/pull_potato_logs.py --once を回して一覧を作り直す（g1 は読むだけ）")
+            self.bt_pull = g.add_button("G1 から新しい記録を取ってくる",
+                                        hint="tools/pull_potato_logs.py --once を回して一覧を作り直す（G1 は読むだけ）")
             self.md_pull = g.add_markdown("")
         self.n = {}
         with g.add_folder("2. 場面：記録から読んだ値（m・度）"):
-            g.add_markdown("［記録］g1 の記録の値（カメラ・物体検出で測った値）<br>［変更］記録の値から変えた（試し）<br>"
+            g.add_markdown("［記録］G1 の記録の値（カメラ・物体検出で測った値）<br>［変更］記録の値から変えた（試し）<br>"
                            "［仮］記録に無かったので仮に入れた値<br>欄にマウスを乗せると、記録のどこから読んだかが出る")
             for key, label, v, step, _src in REC_FIELDS:
                 self.n[key] = g.add_number(label, v, step=step)
         with g.add_folder("3. 場面：推定・手で入れる値"):
-            g.add_markdown("記録には無い値（g1 では測っていない）")
+            g.add_markdown("記録には無い値（G1 では測っていない）")
             for key, label, v, step, src in EST_FIELDS:
                 self.n[key] = g.add_number(f"{label} ［{src[0]}］", v, step=step, hint=src[1])
         with g.add_folder("4. 動作"):
             g.add_markdown("**raise_deg**：すべらせる間の手を、指先が上がる向きに何度起こすか（0 = 基準の手のひらの向き。"
-                           "g1 の既定は 0、20:17 の記録は 10）<br>"
-                           "**計算する**：g1 と同じ関数で、中継点を決め → 届くか・テーブルに近すぎないかを確かめ"
-                           "（だめなら g1 と同じ理由で断る）→ 腕に送る動きを作り → テーブルとの距離を測る。ロボットは動かない")
+                           "G1 の既定は 0、20:17 の記録は 10）<br>"
+                           "**計算する**：G1 と同じ関数で、中継点を決め → 届くか・テーブルに近すぎないかを確かめ"
+                           "（だめなら G1 と同じ理由で断る）→ 腕に送る動きを作り → テーブルとの距離を測る。ロボットは動かない")
             self.dd_arm = g.add_dropdown("腕", ["right", "left"], initial_value="right")
             self.n_raise = g.add_number("raise_deg（手首を上げる角度）", 10.0, step=1.0,
                                         hint="すべらせる間の手を、指先が上がる向きに何度起こすか（0 = 基準の向き）")
             self.dd_start = g.add_dropdown("始める姿勢", ["休みの姿勢", "記録の始めの手の位置"], initial_value="休みの姿勢")
             self.dd_code = g.add_dropdown("コードの版", ["PC の今のコード", "記録の commit", WT_LABEL],
                                           initial_value=WT_LABEL if os.path.exists(WT_ARM_ACTIONS) else "PC の今のコード",
-                                          hint=f"{WT_LABEL}：g1 で試しているブランチの作業フォルダ（{WT_ARM_ACTIONS}）")
-            self.dd_scale = g.add_dropdown("動作の時間の倍率（試し）", list(TIME_SCALES), initial_value="1.0 倍（g1 と同じ）",
-                                           hint="腕の動作列の時間をまとめて縮める。シミュレーターだけの試しで、g1 は変わらない。"
+                                          hint=f"{WT_LABEL}：G1 で試しているブランチの作業フォルダ（{WT_ARM_ACTIONS}）")
+            self.dd_scale = g.add_dropdown("動作の時間の倍率（試し）", list(TIME_SCALES), initial_value="1.0 倍（G1 と同じ）",
+                                           hint="腕の動作列の時間をまとめて縮める。シミュレーターだけの試しで、G1 は変わらない。"
                                                 "手の開閉の時間は変えない")
             with g.add_folder("青い球を動かす（試し）", expand_by_default=False):
                 g.add_markdown("ON にすると青い球に矢印が出る。矢印をつまんで動かし、離すと、その点で計算し直す"
-                               "（g1 と同じ IK・確認。届かない・テーブルに近すぎる点は断られる）。"
-                               "灰色の小さい球 = 動かす前の g1 の点。hover の高さは g1 では候補から選ぶので、"
+                               "（G1 と同じ IK・確認。届かない・テーブルに近すぎる点は断られる）。"
+                               "灰色の小さい球 = 動かす前の G1 の点。hover の高さは G1 では候補から選ぶので、"
                                "動かした高さ 1 つだけで試す")
                 self.cb_edit = g.add_checkbox("青い球をつまんで動かす", False)
                 self.cb_auto = g.add_checkbox("離したらすぐ計算し直す", True)
-                self.bt_pts_reset = g.add_button("g1 の点に戻す")
-                self.md_edit = g.add_markdown("動かした点：なし（g1 の計算どおり）")
+                self.bt_pts_reset = g.add_button("G1 の点に戻す")
+                self.md_edit = g.add_markdown("動かした点：なし（G1 の計算どおり）")
             self.cb_retry = g.add_checkbox("つかみ損ねたときの動きも見る", False,
                                            hint="指を開く → 手を side（テーブルの端の外）へよける → 同じ袋をもう一度つかむ → "
-                                                "2 回目も損ねたとして指を開く → 休みの位置へ（g1 の POTATO_SL_RETRIES 1 と同じ流れ。"
+                                                "2 回目も損ねたとして指を開く → 休みの位置へ（G1 の POTATO_SL_RETRIES 1 と同じ流れ。"
                                                 "コードの版が作業フォルダのときだけ）")
             with g.add_folder("止まらない動きの試し", expand_by_default=False):
-                g.add_markdown("中継点で止まる動きを変えて試す（シミュレーターだけ。g1 は変わらない）。"
+                g.add_markdown("中継点で止まる動きを変えて試す（シミュレーターだけ。G1 は変わらない）。"
                                "「待ちを無くす」だけでは合計時間は変わらない（同じ時間でゆっくり動く）。"
                                "時間を縮めるには「通り抜ける」「始めの 0.5 s を無くす」や「時間の倍率」と組み合わせる")
                 self.cb_motion = {k: g.add_checkbox(v, False) for k, v in simcore.MOTION_OPTIONS.items()}
             with g.add_folder("指の角度と力（試し）", expand_by_default=False):
                 g.add_markdown("角度 6 個をカンマで区切る：小指, 薬指, 中指, 人差し指, 親指の曲げ, 親指の回転（0〜1000、1000 = 開く）。"
-                               "力は指の力の上限（g1 の set_all_finger_forces）。PC では物との接触を計算しないので、"
+                               "力は指の力の上限（G1 の set_all_finger_forces）。PC では物との接触を計算しないので、"
                                "力は設定とチャートの表示だけ")
                 self.hand_in = {}
                 for key, label in HAND_STEPS:
                     ang, f = self.hand_default[key]
                     self.hand_in[key] = (g.add_text(f"{label} 角度", ",".join(str(a) for a in ang)),
                                          g.add_number(f"{label} 力", f, step=50))
-                self.bt_hand_reset = g.add_button("g1 の設定に戻す")
+                self.bt_hand_reset = g.add_button("G1 の設定に戻す")
             self.bt_run = g.add_button("計算する", color="blue",
-                                       hint="g1 と同じ計算をして、結果・動き・タイミングチャートを作る（ロボットは動かない）")
+                                       hint="G1 と同じ計算をして、結果・動き・タイミングチャートを作る（ロボットは動かない）")
         with g.add_folder("5. 再生とタイミングチャート"):
             g.add_markdown("**赤い縦線 = 今の時刻**。下の「時刻」のつまみを動かすと、赤い線とロボットが一緒に動く<br>"
                            "上の段：計算（予定）　濃い青 = 腕が動く、薄い青 = 止まって待つ、橙 = 手の開閉（推定 %.1f s）<br>"
-                           "中の段：g1 の記録（実測）　灰の区切り = その段階が終わった時刻<br>"
+                           "中の段：G1 の記録（実測）　灰の区切り = その段階が終わった時刻<br>"
                            "中の段の白い数字 = 実測 − 予定（秒）。黄色は差が 0.5 s 以上<br>"
-                           "指の角度の段：実線 = 指令（記録を読んだときは g1 が送った時刻、薄い線 = 計算の時刻）、"
-                           "点線 = g1 の記録の実測（6 本、1000 = 開く）。指を閉じている約 2 s は監視を止めているので実測が切れる<br>"
-                           "指の力の段：g1 の記録の実測（6 本）と、設定した力の上限（黒の破線）<br>"
+                           "指の角度の段：実線 = 指令（記録を読んだときは G1 が送った時刻、薄い線 = 計算の時刻）、"
+                           "点線 = G1 の記録の実測（6 本、1000 = 開く）。指を閉じている約 2 s は監視を止めているので実測が切れる<br>"
+                           "指の力の段：G1 の記録の実測（6 本）と、設定した力の上限（黒の破線）<br>"
                            "下の段：テーブルとの一番近い距離（cm）。赤い横線 = 0（触れる）、橙の点線 = 3 cm" % simcore.HAND_S)
             self.img = g.add_image(np.full((10, 10, 3), 255, np.uint8), format="jpeg", jpeg_quality=75)
             self.sl_t = g.add_slider("時刻 s", 0.0, 1.0, 0.02, 0.0)
@@ -450,15 +450,15 @@ class App:
         client.camera.look_at = tuple(float(c) for c in look)
 
     def pull_records(self):
-        """g1 から記録を取ってきて（GET だけ）、記録の一覧を作り直す。一番新しい記録を選んでおく"""
+        """G1 から記録を取ってきて（GET だけ）、記録の一覧を作り直す。一番新しい記録を選んでおく"""
         import subprocess
-        self.md_pull.content = "g1 から取ってきています…"
+        self.md_pull.content = "G1 から取ってきています…"
         try:
             out = subprocess.run([sys.executable, os.path.join(simcore.REPO, "tools", "pull_potato_logs.py"), "--once"],
                                  cwd=simcore.REPO, capture_output=True, text=True, timeout=300,
                                  env=dict(os.environ, PYTHONIOENCODING="utf-8"), encoding="utf-8", errors="replace")
             last = (out.stdout.strip().splitlines() or [out.stderr.strip()[-200:]])[-1]
-        except Exception as e:      # g1 につながらないときなど
+        except Exception as e:      # G1 につながらないときなど
             last = f"取ってこられませんでした：{e}"
         self.records = simcore.list_records()
         names = [os.path.basename(p) for p in self.records] or ["（記録が見つからない）"]
@@ -508,7 +508,7 @@ class App:
         info = (f"記録 **{self.rec['name']}**：結果 {self.rec['result']}、commit `{self.rec['commit']}`、"
                 f"腕 {self.rec['arm']}、方式 {self.rec['method']}")
         if self.rec.get("refused"):
-            info += f"<br>g1 で断られた理由：{self.rec['refused']}"
+            info += f"<br>G1 で断られた理由：{self.rec['refused']}"
         tries = [f"{k}={self.rec[k]}" for k in ("relax", "axis_min_ratio", "thumb_bend") if self.rec.get(k) is not None]
         if tries:
             info += f"<br>試しの設定：{'、'.join(tries)}（同じ設定で計算する。コードは記録の commit）"
@@ -521,7 +521,7 @@ class App:
         self.md_res.content = info + "<br><br>" + self.md_res.content
 
     def scene_inputs(self):
-        """画面の値 → g1 の形の (det, table)。テーブルの奥の端の傾き（far.b）など、記録にあって画面に無い値は記録の物を使う"""
+        """画面の値 → G1 の形の (det, table)。テーブルの奥の端の傾き（far.b）など、記録にあって画面に無い値は記録の物を使う"""
         v = {k: float(h.value) for k, h in self.n.items()}
         table = simcore.table_from_simple(v["near_x"], v["far_x"], v["y_min"], v["y_max"], v["z_near"],
                                           v["tilt_x_deg"], v["tilt_y_deg"])
@@ -555,14 +555,14 @@ class App:
                 h.label = f"{label} ［{tag}］"
             if h.hint != hint:
                 h.hint = hint
-        for key, label in HAND_STEPS:          # 指の設定：g1 と同じか
+        for key, label in HAND_STEPS:          # 指の設定：G1 と同じか
             ht, hf = self.hand_in[key]
             try:
                 same = self.hand_poses()[key] == tuple(self.hand_default[key])
             except ValueError:
                 same = False
             for h, base in ((ht, f"{label} 角度"), (hf, f"{label} 力")):
-                name = f"{base} ［{'g1 と同じ' if same else '変更'}］"
+                name = f"{base} ［{'G1 と同じ' if same else '変更'}］"
                 if h.label != name:
                     h.label = name
         if self.rec:
@@ -574,7 +574,7 @@ class App:
                     h.label = f"{base} ［{tag}］"
 
     def relax_kw(self):
-        """記録を g1 で動かしたときの試しの設定（?relax=、?axis_min_ratio=）。記録が無ければ無し"""
+        """記録を G1 で動かしたときの試しの設定（?relax=、?axis_min_ratio=）。記録が無ければ無し"""
         if not self.rec:
             return {}
         return {"relax": self.rec.get("relax"), "axis_min_ratio": self.rec.get("axis_min_ratio")}
@@ -651,7 +651,7 @@ class App:
                                              time_scale=scale, hand_poses=hands, motion=motion, points=self.plan_points(),
                                              retry=self.cb_retry.value, **rx)
                 res["time_scale"] = scale
-                if res["ok"] and (motion or scale != 1.0):    # 比べるため、g1 と同じ動き方でも計算する
+                if res["ok"] and (motion or scale != 1.0):    # 比べるため、G1 と同じ動き方でも計算する
                     with simcore.slide_sim.quiet():
                         base = simcore.simulate_slide(aa, det, table, raise_deg=float(self.n_raise.value), arm=arm,
                                                       q0=q0, hand_poses=hands, with_rest=False, **rx)
@@ -683,7 +683,7 @@ class App:
             m.append(sc.add_icosphere(f"/plan/{k}", radius=0.012, color=(30, 90, 200), position=p))
             sc.add_label(f"/plan/{k}/label", k + (" ［変更］" if k in res.get("points", {}) else ""),
                          position=(0, 0, 0.015), font_screen_scale=LABEL_SCALE)
-        for k, p in (res["plan"].get("points_g1") or {}).items():      # 動かす前の g1 の点（灰色）
+        for k, p in (res["plan"].get("points_g1") or {}).items():      # 動かす前の G1 の点（灰色）
             if k in res.get("points", {}):
                 m.append(sc.add_icosphere(f"/g1_pt/{k}", radius=0.008, color=GRAY, opacity=0.6, position=disp(p)))
         rp = ((res.get("check") or {}).get("raise") or {}).get("point") or res.get("points", {}).get("side")
@@ -707,7 +707,7 @@ class App:
         self.sl_t.max = float(res["t"][-1]) if res["ok"] else 0.0
         self.sl_t.value = 0.0
         self._want_t, self._shown_t = 0.0, None
-        self.md_points.content = ("**青い球（中継点）の決め方**（g1 の potato_slide_plan が袋とテーブルから計算）<br>" +
+        self.md_points.content = ("**青い球（中継点）の決め方**（G1 の potato_slide_plan が袋とテーブルから計算）<br>" +
                                   "<br>".join(f"{k}：{v}" for k, v in rules.items() if k in pts or (k == "side" and rp)))
         self.md_res.content = self.result_text()
         self.chart, self.chart_map = chart_image(res, cl, self.rec, with_map=True)
@@ -736,7 +736,7 @@ class App:
 
     def show_overrides(self):
         if not self.overrides:
-            self.md_edit.content = "動かした点：なし（g1 の計算どおり）"
+            self.md_edit.content = "動かした点：なし（G1 の計算どおり）"
             return
         self.md_edit.content = "動かした点（x, y, z m）：<br>" + "<br>".join(
             f"{k}：{v[0]:.3f}, {v[1]:.3f}, {v[2]:.3f}" for k, v in self.overrides.items())
@@ -752,7 +752,7 @@ class App:
         return {k: [v[0], -v[1] if mir else v[1], v[2]] for k, v in self.overrides.items()}
 
     def point_rules(self, res):
-        """青い球（g1 が計算した中継点）の決め方。値は g1 の arm_actions の定数から読む"""
+        """青い球（G1 が計算した中継点）の決め方。値は G1 の arm_actions の定数から読む"""
         aa, _ = self.aa_for()
         hov = ((res.get("check") or {}).get("raise") or {}).get("hover_above_table_m")
         hov = aa.POTATO_SL_HOVER_M if hov is None else hov
@@ -766,13 +766,13 @@ class App:
         res = self.res
         L = [f"始める姿勢：{res['start']}　コード：{res['commit']}　計算 {res.get('calc_s', '-')} s"]
         if res.get("hand_poses") and res["hand_poses"] != self.hand_default:
-            L.append("**指の角度・力を変えた試し**（g1 とは違う）")
+            L.append("**指の角度・力を変えた試し**（G1 とは違う）")
         if res.get("time_scale", 1.0) != 1.0:
-            L.append(f"**動作の時間 {res['time_scale']} 倍の試し**（g1 とは違う。実機の追従の遅れは入っていない）")
+            L.append(f"**動作の時間 {res['time_scale']} 倍の試し**（G1 とは違う。実機の追従の遅れは入っていない）")
         if not res["ok"] and res.get("points"):
             L.append("**青い球を動かした試し**：" + "、".join(res["points"]))
         if not res["ok"]:
-            L.append(f"### 断られる（g1 でも腕は動かない）\n`{res['reason']}`")
+            L.append(f"### 断られる（G1 でも腕は動かない）\n`{res['reason']}`")
             return "\n\n".join(L)
         L.append(f"### 通る（経路 {res.get('pre_route')}）　合計 {res['steps'][-1]['t1']:.1f} s")
         rt = res.get("retry")
@@ -780,12 +780,12 @@ class App:
             L.append("**つかみ損ねたときの動き**：" + (f"途中で断られた：{rt['refused']}" if rt.get("refused") else
                      "指を開く → 外側（side）へよける → 2 回目 → 指を開く → 休みの位置、まで計算した"))
         if res.get("points"):
-            L.append("**青い球を動かした試し**：" + "、".join(res["points"]) + "（g1 の計算とは違う点）")
+            L.append("**青い球を動かした試し**：" + "、".join(res["points"]) + "（G1 の計算とは違う点）")
         if res.get("motion"):
             L.append("**止まらない動きの試し**：" + "、".join(MOTION_SHORT[k] for k in res["motion"]))
         if res.get("baseline"):
             b, tot = res["baseline"], res["steps"][-1]["t1"]
-            L.append(f"g1 と同じ動き方なら {b['total']:.1f} s → この試し {tot:.1f} s（{tot - b['total']:+.1f} s）。"
+            L.append(f"G1 と同じ動き方なら {b['total']:.1f} s → この試し {tot:.1f} s（{tot - b['total']:+.1f} s）。"
                      f"腕の関節の一番速い所 {b['speed']:.2f} → {res['max_joint_speed']:.2f} rad/s")
         rows = {r["label"]: r for r in res.get("clearance_rows", [])}
         tb = ["| 段階 | 時刻 s | 動く / 止まる s | テーブルとの距離 |", "|---|---|---|---|"]
@@ -804,7 +804,7 @@ class App:
         L.append("\n".join(tb))
         rest = res.get("rest") or {}
         L.append("戻る動き（すべらせた後から）：" + ("通る" if rest.get("ok") else f"断られる `{rest.get('reason')}`"))
-        L.append("距離は公開モデルの部品の形で測った値（天板の中に入ると負）。手の基準点だけを見る g1 の確認より厳しめ。"
+        L.append("距離は公開モデルの部品の形で測った値（天板の中に入ると負）。手の基準点だけを見る G1 の確認より厳しめ。"
                  "実機の手は 1.5〜4 cm 沈むことがある。")
         return "\n\n".join(L)
 
@@ -841,7 +841,7 @@ class App:
             self.md_now.content = "**再生できる動きがない**：先に「4. 動作」の「計算する」を押す"
             return
         if not self.res["ok"]:
-            self.md_now.content = "**再生できる動きがない**：この場面では g1 の計算で断られる（腕は動かない）。理由は「6. 結果」"
+            self.md_now.content = "**再生できる動きがない**：この場面では G1 の計算で断られる（腕は動かない）。理由は「6. 結果」"
             return
         self.playing = not self.playing
         if self.playing and self.res and self.sl_t.value >= self.sl_t.max - 1e-6:
@@ -885,7 +885,7 @@ class App:
         jpath = os.path.join(OUT, f"brief_{stamp}.json")
         json.dump(s, open(jpath, "w", encoding="utf-8"), ensure_ascii=False, indent=1, default=float)
         md = [f"# slide 把持のシミュレーション結果（{stamp}）", "",
-              "PC のシミュレーター（g1 と同じ arm_actions の関数を呼ぶ）の結果。ロボットでは試していない。", "",
+              "PC のシミュレーター（G1 と同じ arm_actions の関数を呼ぶ）の結果。ロボットでは試していない。", "",
               f"- 記録：{s['record']}　コード：{s['commit']}　腕：{s['arm']}　始める姿勢：{s['start']}",
               f"- 袋：x {res['det']['x']:.3f}, y {res['det']['y']:.3f}, 向き {res['det'].get('angle_deg')}°",
               f"- テーブル：手前の端 x {res['table']['near_x']:.3f}", "", self.result_text(), "",

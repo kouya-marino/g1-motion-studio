@@ -1,6 +1,6 @@
 """Export for grasp: the arm server's checks, the role rules (approach / carry / serve / home), the
 stage path checks, overwrite, atomic write, metadata, output directory. Synthetic sequences shaped like
-G1's bottle approaches and carries; no robot."""
+The G1's bottle approaches and carries; no robot."""
 import copy
 import json
 import os
@@ -18,12 +18,12 @@ from core import scene as scn
 from core import sequence as sq
 
 HOME = {s: np.array(config.HOME[s]) for s in config.SIDES}
-# pre-grasp and approach end poses of G1's recorded bottle approaches (2026-10-28)
+# pre-grasp and approach end poses of the G1's recorded bottle approaches (2026-10-28)
 PRE = {"right": [1.00896, -0.39064, -0.57994, 0.0392, 1.0054, -0.54387, 0.99776],
        "left": [0.86826, 0.3675, 0.67772, 0.20496, -0.94847, -0.73473, -1.25413]}
 END = {"right": [0.17464, -0.23523, 0.11564, -0.48406, 0.22327, 0.27864, -0.1711],
        "left": [0.18871, 0.20988, -0.04021, -0.3874, 0.01439, 0.1023, -0.09923]}
-# carry end poses of G1's recorded bottle carries (2026-10-28): hand ~0.23 m in front, raised
+# carry end poses of the G1's recorded bottle carries (2026-10-28): hand ~0.23 m in front, raised
 CARRY = {"right": [0.3777, -0.26359, 0.10511, -0.73683, 1.18743, 0.12902, 0.03212],
          "left": [0.36811, 0.25066, -0.07429, -0.67046, -1.28046, 0.12978, -0.15541]}
 IDLE = {s: np.array(config.ARM_SERVER_IDLE[s]) for s in config.SIDES}
@@ -195,17 +195,17 @@ def test_wrong_side_for_the_arm(arms, cc):
     """A right approach exported as left: the moving arm is the wrong one."""
     ps = problems(approach("right"), arms, cc, side="left")
     assert any("the right arm moves" in p for p in ps)
-    assert any("the left hand ends" in p and "must end in front of G1" in p for p in ps)   # left at home
+    assert any("the left hand ends" in p and "must end in front of the G1" in p for p in ps)   # left at home
 
 
 def test_approach_must_end_in_front(arms, cc):
     seq = sq.new_sequence(HOME, [_move("back home", "right", PRE["right"], HOME["right"], 1.0)])
     ps, tcp = gx.check(seq, "bottle", "right", "approach", arms, cc)
     assert tcp[0] < gx.APPROACH_MIN_X
-    assert any("an approach must end in front of G1" in p for p in ps)
+    assert any("an approach must end in front of the G1" in p for p in ps)
     # so must a carry and a serve (only their end pose counts)
     for role in gx.POSE_ROLES:
-        assert any(f"a {role} must end in front of G1" in p
+        assert any(f"a {role} must end in front of the G1" in p
                    for p in gx.check(seq, "bottle", "right", role, arms, cc)[0])
 
 
@@ -216,7 +216,7 @@ def test_right_approach_must_not_cross_to_the_left(arms, cc):
     assert ok
     ps, tcp = gx.check(approach("right", end=q), "bottle", "right", "approach", arms, cc)
     assert tcp[1] > gx.SIDE_MARGIN
-    assert any("the right hand ends on G1's left" in p for p in ps)
+    assert any("the right hand ends on the G1's left" in p for p in ps)
 
 
 def test_end_pose_rule():
@@ -319,7 +319,7 @@ def pose(side, q_end, name="pose", hand_end=None):
 
 
 def home(side, start=None, end=None):
-    """A home: from `start` (default G1's standing pose) back to the arm server's idle pose."""
+    """A home: from `start` (default the G1's standing pose) back to the arm server's idle pose."""
     start = HOME[side] if start is None else start
     return sq.new_sequence(HOME, [_move("home", side, start, IDLE[side] if end is None else end, 2.0)])
 
@@ -428,7 +428,7 @@ def test_stage_paths_clear(out, arms, cc):
 
 
 def test_stage_path_through_the_table_is_refused(out, arms, cc):
-    """The approach ends above the table; the straight joint move down to the home's start (G1's
+    """The approach ends above the table; the straight joint move down to the home's start (the G1's
     standing pose, hand below the top near the edge) sweeps the hand through the table top."""
     table = scn.Scene({"table": scn.Table(**LOW_TABLE)})
     with cc.using_scene(table):                                # both ends are clear of it

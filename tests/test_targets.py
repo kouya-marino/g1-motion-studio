@@ -205,7 +205,7 @@ def test_raise_only_over_the_table(studio):
 def test_plan_pick_on_the_default_table_from_home(studio, kind, arm):
     """From the default home the hand starts below the table top: the pick raises it first, then grasps
     the editor's grasp point (bottle: its centre, from the front; lying chips: above its top centre, from
-    above first) -- each arm on its own side of G1."""
+    above first) -- each arm on its own side of the G1."""
     tg = scn.Target(kind)
     if arm == "left":
         tg = mirrored(tg)

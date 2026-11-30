@@ -1,9 +1,9 @@
 # Motion Studio editor on a PC (Ubuntu, macOS, Windows via WSL), remote mode. Python >= 3.8.
-# No Unitree SDK, no hands driver: the robot side is g1/g1_agent.py on G1.
+# No Unitree SDK, no hands driver: the robot side is g1/g1_agent.py on the G1.
 #   python -m venv .venv && . .venv/bin/activate && pip install -r requirements-pc.txt
 # macOS: if the pin wheel does not install, use conda-forge instead: conda install -c conda-forge pinocchio coal
 numpy
-pin==3.7.0        # pinocchio + coal, exactly as on G1; the cmeel/eigenpy pins below keep pip from pulling
+pin==3.7.0        # pinocchio + coal, exactly as on the G1; the cmeel/eigenpy pins below keep pip from pulling
 coal==3.0.1       # newer builds that pin 3.7.0 was not built against (or that need a newer Python)
 eigenpy==3.10.3
 cmeel-boost==1.87.0.1

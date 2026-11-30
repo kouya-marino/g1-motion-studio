@@ -2,7 +2,7 @@
 
 The arm server's sequence grasp (humanoid-g1 upper_body/grasp_sequence.py) reads its stages from
 `$G1_STACK/assets/grasp_sequences/` (GRASP_SEQUENCE_DIR overrides). side = where the object is, seen from
-G1: right = right arm + right hand. Roles:
+the G1: right = right arm + right hand. Roles:
 
 - approach `<object>_<side>_approach` (sequence): from idle to the object, hand open; the arm server then
   grasps on its own from the approach's end pose and lifts;
@@ -23,7 +23,7 @@ unless every check passes; the error lists every problem at once:
   when the sequence has a table (its "scene"), arms and hands >= SCENE_MARGIN (1 cm) from the table top;
 - per role: an approach starts within START_TOL of the arm server's idle pose (config.ARM_SERVER_IDLE;
   the arm server refuses farther); a home ends at idle (the side's arm within HOME_END_TOL); approach,
-  carry and serve END in front of G1 (palm centre x >= APPROACH_MIN_X, pelvis frame, forward
+  carry and serve END in front of the G1 (palm centre x >= APPROACH_MIN_X, pelvis frame, forward
   kinematics) and on its side (right: y <= +SIDE_MARGIN, left: y >= -SIDE_MARGIN), so a right arm never
   reaches across to the left and the other way round;
 - stage paths: the arm server has no collision model and moves between stages with a joint-space move,
@@ -45,10 +45,10 @@ from core import config
 from core import sequence as sq
 
 OBJECTS = ("bottle", "chips")
-SIDES = ("right", "left")                 # UI order; right = object on G1's right, right arm + hand
+SIDES = ("right", "left")                 # UI order; right = object on the G1's right, right arm + hand
 ROLES = ("approach", "carry", "serve", "home")
 POSE_ROLES = ("carry", "serve")           # only the last frame counts
-END_RULE_ROLES = ("approach", "carry", "serve")   # end in front of G1, on the object's side
+END_RULE_ROLES = ("approach", "carry", "serve")   # end in front of the G1, on the object's side
 
 # Same values as the arm server's grasp_sequence.py (keep in sync)
 MAX_JOINT_SPEED = config.MAX_JOINT_SPEED  # rad/s, 3.0
@@ -211,19 +211,19 @@ def end_tcp(seq: dict, side: str, arms=None) -> np.ndarray:
 
 
 def end_pose_problems(tcp, side: str, role: str = "approach") -> List[str]:
-    """End pose rule of an approach, carry or serve: in front of G1 and on the object's side (see
+    """End pose rule of an approach, carry or serve: in front of the G1 and on the object's side (see
     module docstring)."""
     x, y, _ = (float(v) for v in tcp)
     a = "an" if role[0] in "aeiou" else "a"
     p = []
     if x < APPROACH_MIN_X:
         p.append(f"the {side} hand ends {x:.2f} m forward of the pelvis: {a} {role} must end in front of "
-                 f"G1 (x >= {APPROACH_MIN_X:.2f} m)")
+                 f"the G1 (x >= {APPROACH_MIN_X:.2f} m)")
     if side == "right" and y > SIDE_MARGIN:
-        p.append(f"the right hand ends on G1's left (y = {y:+.2f} m): a right {role} must end at "
+        p.append(f"the right hand ends on the G1's left (y = {y:+.2f} m): a right {role} must end at "
                  f"y <= {SIDE_MARGIN:+.2f} m")
     if side == "left" and y < -SIDE_MARGIN:
-        p.append(f"the left hand ends on G1's right (y = {y:+.2f} m): a left {role} must end at "
+        p.append(f"the left hand ends on the G1's right (y = {y:+.2f} m): a left {role} must end at "
                  f"y >= {-SIDE_MARGIN:+.2f} m")
     return p
 

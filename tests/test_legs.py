@@ -24,7 +24,7 @@ def test_joint_order(stance, side):
 
 def test_standing_fits_exactly(stance):
     """Standing = the stance: soles on their spots, ~0.5 deg rolled (inside 2 deg), pelvis 0.761 m up (the URDF
-    soles at G1's measured leg angles), leaning ~2.5 deg forward."""
+    soles at the G1's measured leg angles), leaning ~2.5 deg forward."""
     f = stance.fit(lg.standing_legs())
     assert f.problem() is None
     assert max(f.shift.values()) < 1e-9

@@ -1,8 +1,8 @@
 """The editor's robot backends: where Dry run, Play, STOP, Read pose and the live view run.
 
 - LocalRunner (default, MOTION_STUDIO_ROBOT=local): player.py as a process next to the editor, i.e. the
-  editor runs on G1. Unchanged from before the split into backends.
-- RemoteRunner (MOTION_STUDIO_ROBOT=remote): the editor runs on a PC; g1_agent.py on G1 runs player.py
+  editor runs on the G1. Unchanged from before the split into backends.
+- RemoteRunner (MOTION_STUDIO_ROBOT=remote): the editor runs on a PC; g1_agent.py on the G1 runs player.py
   there (with all its checks) and streams its output back over Wi-Fi. A heartbeat on the stream keeps a run
   alive: without it for config.AGENT_HEARTBEAT_TIMEOUT_S the agent stops the run (smooth release).
 
@@ -65,7 +65,7 @@ class Runner:
         raise NotImplementedError
 
     def status_text(self) -> str:
-        """One markdown line for the Robot tab: which backend, and (remote) the connection and G1's state."""
+        """One markdown line for the Robot tab: which backend, and (remote) the connection and the G1's state."""
         return ""
 
     def close(self) -> None:
@@ -228,7 +228,7 @@ class LocalRunner(Runner):
         return "**Robot:** local (player.py on this computer)"
 
 
-# ── remote: g1_agent.py on G1 ──────────────────────────────────────────────────────────────
+# ── remote: g1_agent.py on the G1 ──────────────────────────────────────────────────────────────
 
 def read_token(path: str) -> str:
     """The shared agent token (first line of the file). StepError if missing or empty."""
@@ -258,7 +258,7 @@ def player_options(args: List[str]) -> Dict:
             opts["hold_at_end"] = float(args[i + 1])
             i += 1
         elif a == "--iface":
-            i += 1                                       # G1's interface is the agent's setting
+            i += 1                                       # the G1's interface is the agent's setting
         elif a == "--no-hands":
             opts["hands"] = False
         elif a == "--no-return":
@@ -302,7 +302,7 @@ class RemoteRunner(Runner):
         self.error: Optional[str] = None           # why there is no connection
         self._ws = None
         self._closed = threading.Event()
-        self._opener = urllib.request.build_opener(urllib.request.ProxyHandler({}))   # G1 is on the LAN
+        self._opener = urllib.request.build_opener(urllib.request.ProxyHandler({}))   # the G1 is on the LAN
         try:
             self.token = token or read_token(token_file)
         except StepError as e:
@@ -377,7 +377,7 @@ class RemoteRunner(Runner):
             self._apply_status(d.get("status"))
             msg = d.get("detail") or d.get("error") or e.reason
             raise StepError(f"G1 agent: {msg}" if e.code != 401 else
-                            "G1 agent refused the token (401): the PC and G1 need the same token file")
+                            "G1 agent refused the token (401): the PC and the G1 need the same token file")
         except (urllib.error.URLError, OSError, ValueError) as e:
             raise StepError(f"G1 agent not reachable at {self.url} ({getattr(e, 'reason', e)})")
         self._apply_status(d.get("status"))
@@ -439,7 +439,7 @@ class RemoteRunner(Runner):
             jobs, self._jobs = self._jobs, {}
             self.dry_ok_for, self._run = None, None
         for fn in jobs.values():
-            _call(fn, {"code": -1, "out": [f"connection to G1 lost ({why}): the agent stops the run "
+            _call(fn, {"code": -1, "out": [f"connection to the G1 lost ({why}): the agent stops the run "
                                            f"(arms released smoothly)"], "lost": True})
         if was or jobs:
             _call(self.on_line, f"connection to the G1 agent lost: {why}")

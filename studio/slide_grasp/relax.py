@@ -1,12 +1,12 @@
-"""slide 把持の制約をゆるめる案を、シミュレーターの中だけで比べる（g1 のコードは変えない）。
+"""slide 把持の制約をゆるめる案を、シミュレーターの中だけで比べる（G1 のコードは変えない）。
 
 案ごとに、袋の位置と向きを変えて potato_slide_solve が通る数を数える。
   python .local-docs/g1sim/relax.py --variant V2 --arm right
   python .local-docs/g1sim/relax.py --summary
 結果：out/relax_<案>_<腕>.json
 
-すべらせる向きを選ぶ部分（g1 では potato_slide_plan の中で「一番前を向いた辺」に決め打ち）だけは、
-向きを指定できるように、ここに写してある（plan_with_dir）。ほかは g1 の関数をそのまま呼ぶ。
+すべらせる向きを選ぶ部分（G1 では potato_slide_plan の中で「一番前を向いた辺」に決め打ち）だけは、
+向きを指定できるように、ここに写してある（plan_with_dir）。ほかは G1 の関数をそのまま呼ぶ。
 """
 import argparse
 import collections
@@ -28,14 +28,14 @@ YS = np.round(np.arange(-0.30, 0.3001, 0.05), 3)
 LONG, SHORT = 0.20, 0.14
 
 # 案：(説明, 設定)。設定のキー
-#   pre_m：親指を下ろす点の袋の手前の端からの距離（g1 0.05）
-#   edges：袋の 4 辺から、ひねりの小さい順にすべらせる向きを選んで順に試す（g1 は一番前を向いた辺だけ）
-#   out_cap / in_cap：手首を体の外側 / 内側へひねる上限（度）。g1 は両方 34°（越えると上限で止める）
-#   path_dev / splits：下ろす・すべらせる道のまっすぐさの許容（g1 0.003 m、(1, 2, 4)）
-#   margin：テーブルの手前の端からの余裕（g1 0.02 m）
+#   pre_m：親指を下ろす点の袋の手前の端からの距離（G1 0.05）
+#   edges：袋の 4 辺から、ひねりの小さい順にすべらせる向きを選んで順に試す（G1 は一番前を向いた辺だけ）
+#   out_cap / in_cap：手首を体の外側 / 内側へひねる上限（度）。G1 は両方 34°（越えると上限で止める）
+#   path_dev / splits：下ろす・すべらせる道のまっすぐさの許容（G1 0.003 m、(1, 2, 4)）
+#   margin：テーブルの手前の端からの余裕（G1 0.02 m）
 #   other_arm：その腕で断られたら、もう一方の腕でも試す
 VARIANTS = {
-    "V0": ("今の g1", {}),
+    "V0": ("今の G1", {}),
     "V1": ("(c) 親指を下ろす点 5→3 cm", {"pre_m": 0.03}),
     "V2": ("V1 + (b) 別の辺も試す（外側 34°・内側 5° まで）", {"pre_m": 0.03, "edges": True, "out_cap": 34, "in_cap": 5}),
     "V3": ("V2 の外側を 90° まで（横向きにすべらせる）", {"pre_m": 0.03, "edges": True, "out_cap": 90, "in_cap": 5}),
@@ -50,9 +50,9 @@ VARIANTS = {
     "V8": ("V7 + raise_deg を 10・0・20 と順に試す", {"pre_m": 0.03, "edges": True, "out_cap": 90, "in_cap": 5,
                                                 "path_dev": 0.006, "splits": (1, 2, 4, 8), "margin": 0.01,
                                                 "hovers": (0.25, 0.22, 0.20, 0.18, 0.15, 0.13), "raises": (10.0, 0.0, 20.0)}),
-    "V9": ("V1 + hover 15・13 cm + raise_deg 10・0・20（向きの選び方・道・余裕は g1 のまま）",
+    "V9": ("V1 + hover 15・13 cm + raise_deg 10・0・20（向きの選び方・道・余裕は G1 のまま）",
            {"pre_m": 0.03, "hovers": (0.25, 0.22, 0.20, 0.18, 0.15, 0.13), "raises": (10.0, 0.0, 20.0)}),
-    "V10": ("A〜E（向きの選び方は g1 のまま）", {"pre_m": 0.03, "path_dev": 0.006, "splits": (1, 2, 4, 8),
+    "V10": ("A〜E（向きの選び方は G1 のまま）", {"pre_m": 0.03, "path_dev": 0.006, "splits": (1, 2, 4, 8),
                                                 "margin": 0.01, "hovers": (0.25, 0.22, 0.20, 0.18, 0.15, 0.13),
                                                 "raises": (10.0, 0.0, 20.0)}),
     "V11": ("V10 + hover では向きを気にせず、下ろす途中で合わせる", {"pre_m": 0.03, "path_dev": 0.006, "splits": (1, 2, 4, 8),
@@ -130,7 +130,7 @@ def _try_one(aa, det, table, arm, cfg, raise_deg):
         dm = dict(det, y=-det["y"]) if arm == "left" else det
         for d, half, edge, yaw in edge_candidates(det, arm, cfg["out_cap"], cfg["in_cap"]):
             plans.append(plan_with_dir(aa, dm, table, raise_deg, arm, d, half, edge, pre_m))
-    if not plans:      # g1 と同じ選び方（一番前を向いた辺、ひねりは 34° で止める）
+    if not plans:      # G1 と同じ選び方（一番前を向いた辺、ひねりは 34° で止める）
         aa.POTATO_SL_PRE_M = pre_m
         plans.append(aa.potato_slide_plan(det, table=table, raise_deg=raise_deg, arm=arm))
     first_err = None
@@ -187,7 +187,7 @@ def summary():
             line.append(f"{arm}: 通る {c['○'] + c['◎']}/{len(rows)}（うち新しい動き方 {c['◎']}） {dict((k, n) for k, n in c.items() if k not in '○◎')}")
             for r in rows:
                 both.setdefault((r["angle"], r["x"], r["y"]), []).append((arm, r["ok"]))
-        # 腕の決まり（g1：y < 0 は右手、y >= 0 は左手）と、断られたらもう一方も試す
+        # 腕の決まり（G1：y < 0 は右手、y >= 0 は左手）と、断られたらもう一方も試す
         if len(both) and all(len(a) == 2 for a in both.values()):
             rule = sum(dict(a)["right" if k[2] < 0 else "left"] for k, a in both.items())
             either = sum(any(ok for _, ok in a) for a in both.values())

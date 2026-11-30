@@ -1,8 +1,8 @@
-"""G1 agent: lets Motion Studio on a PC use G1 over Wi-Fi (README "Remote mode").
+"""G1 agent: lets Motion Studio on a PC use the G1 over Wi-Fi (README "Remote mode").
 
-    python g1/g1_agent.py [--port 8090] [--token-file FILE] [--iface eth0]     # on G1, in tmux
+    python g1/g1_agent.py [--port 8090] [--token-file FILE] [--iface eth0]     # on the G1, in tmux
 
-It runs player.py on G1 exactly as the editor does when it runs on G1 (robot_runner.LocalRunner): the
+It runs player.py on the G1 exactly as the editor does when it runs on the G1 (robot_runner.LocalRunner): the
 player stays the only program that commands the arms, with all its checks (validation, joint limits, speed,
 collision, start offset, arm-server check, flock, sha256 of the confirmed file). The agent only adds gates:
 
@@ -59,7 +59,7 @@ def log(*args) -> None:
 
 def load_token(path: str) -> str:
     """The shared token. SystemExit with how to make one if it is missing, empty, short or readable by others."""
-    how = (f"create it on G1 (and copy the same file to the PC's secrets/ folder):\n"
+    how = (f"create it on the G1 (and copy the same file to the PC's secrets/ folder):\n"
            f"  mkdir -p {os.path.dirname(path) or '.'}\n"
            f"  python3 -c 'import secrets; print(secrets.token_hex(32))' > {path}\n  chmod 600 {path}")
     try:

@@ -2,7 +2,7 @@
 
 The hand value of a block (0 = closed .. 1 = open) is never an arm joint: IK, timelines, sequence files,
 exports and the player stay 7 joints per arm. This module turns the value into the URDF's finger angles:
-- the six driven joints take the register values of G1's driver (hands.angles_for, as humanoid-g1's
+- the six driven joints take the register values of the G1's driver (hands.angles_for, as humanoid-g1's
   hand_actions): 1000 = open, 0 = closed for little, ring, middle, index, thumb bend and thumb rotation;
   "closed" keeps the thumb rotation at config.INSPIRE_THUMB_ROTATE_CLOSED (across the palm);
 - a register value r maps linearly onto that joint's URDF limits: r = 1000 -> lower limit (finger

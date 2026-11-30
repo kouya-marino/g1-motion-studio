@@ -237,7 +237,7 @@ def test_whole_body_file_cannot_be_played(studio, checker, monkeypatch, tmp_path
 
 
 def test_check_time_per_frame(checker):
-    """Every frame is checked: keep it fast enough for a GUI edit (G1's Jetson: ~5 ms)."""
+    """Every frame is checked: keep it fast enough for a GUI edit (the G1's Jetson: ~5 ms)."""
     import time
     p = pose(checker, "Half squat")
     checker.frame(p, scn.Scene.default())

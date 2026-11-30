@@ -2,7 +2,7 @@
 
 A sequence is a list of keyframes. Each keyframe is a whole-body pose (6 joints per leg, 3 waist joints,
 7 per arm, a hand value per side) and a duration: the time to move into it from the previous keyframe; the
-first one moves from G1's standing start pose (config.STANDING_LEGS, waist straight, arms config.HOME,
+first one moves from the G1's standing start pose (config.STANDING_LEGS, waist straight, arms config.HOME,
 hands open). Between keyframes: minimum-jerk in joint space (as the arm editor), compiled at TRAJ_RATE.
 
 Every compiled frame is checked; one failing frame refuses the edit (as a collision does in the arm editor):
@@ -68,7 +68,7 @@ class Pose:
 
     @classmethod
     def standing(cls) -> "Pose":
-        """G1 standing: measured legs, waist straight, arms at config.HOME, hands open (the start)."""
+        """The G1 standing: measured legs, waist straight, arms at config.HOME, hands open (the start)."""
         return cls(lg.standing_legs(), np.zeros(3), {s: np.array(config.HOME[s], dtype=float) for s in config.SIDES},
                    {s: 1.0 for s in config.SIDES})
 

@@ -710,7 +710,7 @@ class Studio:
         return warning
 
 
-# ── Robot: player.py as a separate process (here, or on G1 through g1_agent.py) ────────────────
+# ── Robot: player.py as a separate process (here, or on the G1 through g1_agent.py) ────────────────
 # robot_runner.py: LocalRunner (the default) and RemoteRunner (MOTION_STUDIO_ROBOT=remote).
 RobotRunner = LocalRunner        # the local backend under its old name
 
@@ -803,7 +803,7 @@ class EditorApp:
         self._edit = None                        # id of the block whose end point is being dragged
         self._edit_gizmo = None
         self._seq_nodes = []
-        # local (player.py here) or remote (g1_agent.py on G1): MOTION_STUDIO_ROBOT
+        # local (player.py here) or remote (g1_agent.py on the G1): MOTION_STUDIO_ROBOT
         self.runner = make_runner(self._robot_line, on_state=self._show_robot, on_status=self._on_runner_status)
         # _show_robot runs on the runner's pump thread: own pinocchio Data, so it never races the
         # IK/FK of GUI callbacks that use arm.data
@@ -892,7 +892,7 @@ class EditorApp:
             self.pick_xyz = g.add_vector3("Target centre xyz (m)", tg.position, step=0.01,
                                           hint="Pelvis frame; the centre is the grasp point")
             self.target_yaw = g.add_slider("Target yaw (deg)", *config.TARGET_YAW_RANGE_DEG, 1.0, tg.yaw_deg,
-                                           hint="Turn about the vertical; 0 = facing G1")
+                                           hint="Turn about the vertical; 0 = facing the G1")
             self.place_btn = g.add_button("Place on table", hint="Stand the target on the table top (x, y kept)")
             self.target_md = g.add_markdown("")
             with g.add_folder("Target size", expand_by_default=False):
@@ -933,7 +933,7 @@ class EditorApp:
                 self.xyz = g.add_vector3("Hand xyz (m)", (0.3, -0.2, 0.1), step=0.01)
                 self.move_btn = g.add_button("Move hand to xyz")
                 self.take_pose_btn = g.add_button("Take robot's arm pose",
-                                                  hint="Read G1's real arms (read-only); then Add move")
+                                                  hint="Read the G1's real arms (read-only); then Add move")
                 self.hand_sliders = {s: g.add_slider(f"{s} hand (1 open, 0 closed)", 0.0, 1.0, 0.05, 1.0)
                                      for s in config.SIDES}
             with g.add_folder("Add move"):
@@ -971,7 +971,7 @@ class EditorApp:
                 self.card_hand = g.add_dropdown("Hand at end", ["open", "closed"])
                 self.card_drag = g.add_button("Drag its point in 3D")
                 self.card_take = g.add_button("Take robot's arm pose",
-                                              hint="Read G1's real arm (read-only): this block then ends there "
+                                              hint="Read the G1's real arm (read-only): this block then ends there "
                                                    "(as a joint move)")
                 self.card_del = g.add_button("Delete", color="red")
             with g.add_folder("Home (start pose)"):
@@ -988,7 +988,7 @@ class EditorApp:
             with g.add_folder("Export for grasp", expand_by_default=False):
                 self.gx_obj = g.add_dropdown("Object", list(gx.OBJECTS))
                 self.gx_side = g.add_dropdown("Side", list(gx.SIDES),
-                                              hint="Where the object is, seen from G1: right = right arm + hand")
+                                              hint="Where the object is, seen from the G1: right = right arm + hand")
                 self.gx_role = g.add_dropdown("Role", list(gx.ROLES),
                                               hint="approach: from idle, ends open in front of the object; "
                                                    "carry / serve: a pose (last frame); home: back to idle, "
@@ -1004,7 +1004,7 @@ class EditorApp:
         with tabs.add_tab("Slide grasp"):
             self.sgp.build(g)
 
-        # ── Robot: play it on G1 ──
+        # ── Robot: play it on the G1 ──
         with tabs.add_tab("Robot"):
             self.hottest_html = g.add_html(mt.hottest_html(None))
             self.backend_md = g.add_markdown(self.runner.status_text())
@@ -1028,13 +1028,13 @@ class EditorApp:
             with g.add_folder("Settings", expand_by_default=False):
                 self.iface = g.add_text("DDS interface", "eth0",
                                         disabled=self.runner.kind == "remote",
-                                        hint="remote: the agent's --iface on G1 is used")
+                                        hint="remote: the agent's --iface on the G1 is used")
                 self.use_hands = g.add_checkbox("Use hands", False)
                 self.pelvis_h = g.add_number(
                     "Pelvis above floor (cm)", config.PELVIS_HEIGHT * 100,
                     min=config.PELVIS_HEIGHT_RANGE[0] * 100, max=config.PELVIS_HEIGHT_RANGE[1] * 100,
                     step=0.1, hint="The floor grid, the centre-of-mass view and the table (its height is from "
-                                   "the floor). 70.8 = G1's odometry, standing in walk mode; check once with "
+                                   "the floor). 70.8 = the G1's odometry, standing in walk mode; check once with "
                                    "a tape")
             with g.add_folder("Info", expand_by_default=False):
                 self.info_md = g.add_markdown(self._info_text())
@@ -1105,7 +1105,7 @@ class EditorApp:
                     result: Optional[dict] = None, pose=None, hands=None) -> None:
         """CoM ball, its floor shadow (along gravity), the support area and the margin (display only).
 
-        which = "stand": the reference, G1 standing normally with its default arms (config.HOME);
+        which = "stand": the reference, the G1 standing normally with its default arms (config.HOME);
         "sim": the editor's model (standing legs, waist straight, upright);
         "robot": the measured arms, legs, waist and IMU tilt.
         result: evaluate_tilted() of this pose if already computed; pose: (R, t) pelvis in the scene
@@ -1182,7 +1182,7 @@ class EditorApp:
         self.com_md.content = "  \n".join(lines)
 
     def _update_standing_com(self) -> None:
-        """Reference: G1 standing normally, default arms; it never moves."""
+        """Reference: the G1 standing normally, default arms; it never moves."""
         self._update_com({s: config.HOME[s] for s in config.SIDES}, which="stand")
 
     def _clear_com(self, which: str) -> None:
@@ -1290,7 +1290,7 @@ class EditorApp:
         self._on_point_click(b.id)
 
     def _on_card_take(self):
-        """The selected block ends at G1's measured arm pose (its own arm; it becomes a joint move)."""
+        """The selected block ends at the G1's measured arm pose (its own arm; it becomes a joint move)."""
         b = self._sel_block()
         if b is None:
             self._say("select a block first")
@@ -1308,7 +1308,7 @@ class EditorApp:
                     blk = self.studio.tl.find(bid)
                     self.studio.set_block_pose(bid, np.array(pose[blk.side], dtype=float))
                     self.sel = bid
-                    self._say(f"'{blk.name}' now ends at G1's measured {blk.side} arm pose")
+                    self._say(f"'{blk.name}' now ends at the G1's measured {blk.side} arm pose")
                 except StepError as e:
                     self._say(f"robot pose read, but: {e}")
                 self._changed()
@@ -2229,7 +2229,7 @@ class EditorApp:
                    else {"left": "left_rubber_hand", "right": "right_rubber_hand"})
     PART_FRAMES = ("left_wrist_yaw_link", "right_wrist_yaw_link", HAND_FRAMES["left"], HAND_FRAMES["right"],
                    "left_ankle_roll_link", "right_ankle_roll_link", "torso_link", "head_link")
-    JOINTS_IDLE = "_Turn on **Live robot view** to see every joint of G1 here._"
+    JOINTS_IDLE = "_Turn on **Live robot view** to see every joint of the G1 here._"
 
     def _joints_table(self, state: dict, parts: Dict[str, "pin.SE3"], t: np.ndarray, force: bool = False) -> None:
         """Robot tab → Live joints: all 29 measured joints (deg), IMU, and where the main parts are."""
@@ -2311,7 +2311,7 @@ class EditorApp:
                 self._set_robot_view(False)
                 self._say(f"live view not started: {e}")
                 return
-            self._say("live robot view: the model follows G1 (read-only)")
+            self._say("live robot view: the model follows the G1 (read-only)")
         else:
             self.runner.stop_monitor()
 
@@ -2320,7 +2320,7 @@ class EditorApp:
             self._set_robot_view(False)
 
     def _on_runner_status(self, text: str):
-        """Remote backend: the connection and G1's state changed (called from the runner's threads)."""
+        """Remote backend: the connection and the G1's state changed (called from the runner's threads)."""
         md = getattr(self, "backend_md", None)
         if md is not None and md.content != text:
             md.content = text
@@ -2429,7 +2429,7 @@ class EditorApp:
         with client.gui.add_modal("Play on the real robot?") as modal:
             client.gui.add_markdown(
                 f"Speed **{float(self.speed.value):.2f}**, hands **{'on' if self.use_hands.value else 'off'}**, "
-                f"{self._end_words()}. After that the arms are handed back to G1's controller, which "
+                f"{self._end_words()}. After that the arms are handed back to the G1's controller, which "
                 "brings them to the default pose.\n\n"
                 "- Unitree **remote in hand**\n- **1 m clear** around the arms\n"
                 "- **g1-armserver stopped**, no WebApp arm actions\n\nType **PLAY** to start.")
@@ -2498,7 +2498,7 @@ class EditorApp:
             self._say(str(e))
 
     def _on_take_robot_pose(self):
-        """Teach by showing: the editor's arms go to G1's measured pose, ready for Add step."""
+        """Teach by showing: the editor's arms go to the G1's measured pose, ready for Add step."""
         def done(pose, out):
             if self.live_view.value:
                 self._on_live_view()
@@ -2584,7 +2584,7 @@ class WholeBodyPanel:
     # ── layout ──
     def build(self, g) -> None:
         g.add_markdown("**Simulation only.** Whole-body poses (legs, waist, arms) checked on every frame; "
-                       "nothing here is ever played on G1.")
+                       "nothing here is ever played on the G1.")
         self.view_cb = g.add_checkbox("Show whole body in 3D", False,
                                       hint="The model shows this tab's pose, soles on the floor grid; off = the "
                                            "arm editor again. Any edit here ticks it")

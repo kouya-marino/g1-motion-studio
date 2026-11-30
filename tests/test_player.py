@@ -161,7 +161,7 @@ def test_transitions_are_collision_checked(seq):
 
 
 def test_robot_io_holds_the_waist():
-    """Regression (2026-10-22, G1 almost fell): every arm_sdk frame must hold the waist with
+    """Regression (2026-10-22, the G1 almost fell): every arm_sdk frame must hold the waist with
     stiffness at its measured angles, not leave the waist slots at kp = 0."""
     from types import SimpleNamespace
     pytest.importorskip("unitree_sdk2py", reason="needs the Unitree SDK (on the robot)")

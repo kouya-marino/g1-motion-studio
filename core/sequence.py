@@ -2,7 +2,7 @@
 
 One JSON file per sequence in sequences/. Radians, seconds, metres (pelvis frame). Each step's first
 sample equals the previous step's last (1e-4 rad); both arms have the same sample count per step.
-Optional top-level keys: `timeline` (the editor's editable source) and `scene` (objects around G1,
+Optional top-level keys: `timeline` (the editor's editable source) and `scene` (objects around the G1,
 e.g. the table; scene.py). Files without them still load. A file with a `kind` (the Whole body tab's
 wholebody/*.json has kind "wholebody") is refused: those are never played.
 """

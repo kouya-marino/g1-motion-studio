@@ -27,7 +27,7 @@ HERE = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
 @pytest.fixture
 def served(tmp_path):
     flags = {"estop": False, "arm": False}
-    agent = ba.Agent(player=FAKE, run_dir=str(tmp_path / "g1"), estop=lambda: flags["estop"],
+    agent = ba.Agent(player=FAKE, run_dir=str(tmp_path / "robot"), estop=lambda: flags["estop"],
                      arm_server=lambda: flags["arm"], hb_timeout=1.0, session_timeout=3.0)
     os.makedirs(agent.run_dir)
     srv = Served(agent)

@@ -76,7 +76,7 @@ def test_block_profile_is_smooth_across_cuts(arms, cc):
 
 
 def test_hand_ramps_over_its_block(arms, cc):
-    # The hand closes at REACH, not at home: with the hand model a half-closed thumb at G1's home pose
+    # The hand closes at REACH, not at home: with the hand model a half-closed thumb at the G1's home pose
     # comes within 2 cm of the hip (closing at home is refused; see README "Inspire hands in the model").
     tl = tlm.build(make(blk("right", "reach", 0.0, 1.0, REACH["right"]),
                         blk("right", "grip", 1.0, 1.0, REACH["right"], hand_end=0.0)), arms, cc)

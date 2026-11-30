@@ -1,4 +1,4 @@
-"""Every tunable value of the G1 Upper-Body Motion Studio (G1). Values marked VERIFY must be
+"""Every tunable value of the G1 Upper-Body Motion Studio. Values marked VERIFY must be
 confirmed on the real robot before they are trusted; see README "Items to verify"."""
 import os
 
@@ -6,7 +6,7 @@ import os
 ROOT = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
 
 # ── Robot model ───────────────────────────────────────────────────────────────────────────────
-# The robot model WITH G1's Inspire RH56DFQ hands (Unitree's g1_29dof_rev_1_0_with_inspire_hand_DFQ.urdf):
+# The robot model WITH the G1's Inspire RH56DFQ hands (Unitree's g1_29dof_rev_1_0_with_inspire_hand_DFQ.urdf):
 # the hands are drawn, their fingers follow each block's hand value, their mass counts in the centre of mass
 # and their own shapes are the hand's collision geometry (fingers.py, collision.py). MOTION_STUDIO_HANDS=0
 # switches back to the hand-less model (g1_29dof_rev_1_0.urdf, rubber-hand stub) with the hand capsule below.
@@ -17,7 +17,7 @@ HANDS_MODEL = os.environ.get("MOTION_STUDIO_HANDS", "1") != "0"
 MODEL_DIR = os.path.abspath(os.path.expanduser(
     os.environ.get("MOTION_STUDIO_MODEL_DIR", "").strip() or os.path.join(ROOT, "model")))
 URDF_HANDS = os.path.join(MODEL_DIR, "g1_29dof_rev_1_0_with_inspire_hand_DFQ.urdf")
-URDF_NO_HANDS = os.path.join(MODEL_DIR, "g1_29dof_rev_1_0.urdf")   # VERIFY: G1's hardware revision is 1.0
+URDF_NO_HANDS = os.path.join(MODEL_DIR, "g1_29dof_rev_1_0.urdf")   # VERIFY: The G1's hardware revision is 1.0
 MESH_DIR = MODEL_DIR                                       # package dir that contains meshes/
 URDF_PATH = URDF_HANDS if HANDS_MODEL else URDF_NO_HANDS
 ARM_JOINT_SUFFIXES = ("shoulder_pitch", "shoulder_roll", "shoulder_yaw", "elbow",
@@ -26,16 +26,16 @@ SIDES = ("left", "right")
 MOTOR_INDEX = {"left": list(range(15, 22)), "right": list(range(22, 29))}  # LowCmd motor slots per arm
 WEIGHT_SLOT = 29                                           # motor_cmd[29].q = arm_sdk weight (0 robot, 1 ours)
 # rt/arm_sdk also takes over the WAIST (Unitree's arm example and the arm server command it). Leaving
-# these slots at kp = 0 made the waist limp under weight 1 and G1 almost fell (2026-10-22). The player
-# holds the waist at its measured angles with the arm server's gains tuned on G1 (arm_control_3.py:
+# these slots at kp = 0 made the waist limp under weight 1 and the G1 almost fell (2026-10-22). The player
+# holds the waist at its measured angles with the arm server's gains tuned on the G1 (arm_control_3.py:
 # yaw 60x4, roll/pitch 40x6, kd 1x3). VERIFY.
 WAIST_MOTOR_INDEX = [12, 13, 14]                           # waist yaw, roll, pitch
 WAIST_KP = [240.0, 240.0, 240.0]
 WAIST_KD = [3.0, 3.0, 3.0]
 
-# G1's dimensions (pelvis frame = origin (0,0,0); x forward, y left, z up).
+# The G1's dimensions (pelvis frame = origin (0,0,0); x forward, y left, z up).
 # Pelvis origin above the floor while standing: ONE value for the floor grid, the centre-of-mass view and
-# the scene objects (table heights are from the floor). 0.708 m = G1's own odometry, standing in walk
+# the scene objects (table heights are from the floor). 0.708 m = the G1's own odometry, standing in walk
 # mode (2026-10-28). The URDF at the measured leg angles (STANDING_LEGS) puts the soles 0.763 m below the
 # pelvis, so the drawn feet end ~5 cm under the floor grid. VERIFY once with a tape: floor to the pelvis origin.
 PELVIS_HEIGHT = 0.708       # m, editable in the editor (Robot -> Settings), saved with a sequence's table
@@ -45,7 +45,7 @@ SHOULDER_HEIGHT = 0.29      # m, shoulder joints above the origin
 SHOULDER_WIDTH = 0.20       # m, between the two shoulder joints (y = +-0.10)
 ARM_REACH = 0.53            # m, shoulder joint to palm centre, arm stretched
 
-# G1's legs while standing (the balance controller bends the knees). Used by the collision check and
+# The G1's legs while standing (the balance controller bends the knees). Used by the collision check and
 # the 3D model instead of straight legs: the thighs sit further forward. Never commanded. Measured
 # 2026-10-22 (both legs averaged, mirrored). Order per leg: hip pitch, hip roll, hip yaw, knee,
 # ankle pitch, ankle roll. VERIFY.
@@ -71,8 +71,8 @@ ENV_BOXES = []                         # optional static boxes: [{"center": [x, 
 # PELVIS_HEIGHT (above).
 SCENE_MARGIN = 0.01                    # m, arms and hands stay at least this far from a scene obstacle
                                        # (the table top); 1 cm by the user's choice 2026-10-29 (was 2 cm)
-TABLE_WIDTH = 0.60                     # m, across G1 (y)
-TABLE_DEPTH = 0.35                     # m, away from G1 (x)
+TABLE_WIDTH = 0.60                     # m, across the G1 (y)
+TABLE_DEPTH = 0.35                     # m, away from the G1 (x)
 TABLE_TOP_THICKNESS = 0.03             # m, top slab (the only part checked for collision)
 TABLE_LEG = 0.04                       # m, square legs (drawn only), inset TABLE_LEG_INSET from the corners
 TABLE_LEG_INSET = 0.03
@@ -80,12 +80,12 @@ TABLE_HEIGHT = 0.765                   # m, floor to the TOP surface
 TABLE_HEIGHT_RANGE = (0.50, 1.20)
 TABLE_EDGE_X = 0.25                    # m, near edge in front of the pelvis origin (x)
 TABLE_EDGE_X_RANGE = (0.10, 0.60)
-TABLE_SHIFT_Y = 0.0                    # m, table centre left (+) / right (-) of G1
+TABLE_SHIFT_Y = 0.0                    # m, table centre left (+) / right (-) of the G1
 TABLE_SHIFT_Y_RANGE = (-0.30, 0.30)
 TABLE_SHOWN = True                     # the editor starts with the table on
 
 # ── Pick target (scene.py Target): what Plan pick grasps at its centre; drawn, never an obstacle ────
-# Size per type = (depth x toward G1, width y, height z) in m before the yaw; editable in the editor.
+# Size per type = (depth x toward the G1, width y, height z) in m before the yaw; editable in the editor.
 TARGET_TYPES = ("ball", "bottle", "chips")
 TARGET_LABELS = {"ball": "Ball", "bottle": "Water bottle", "chips": "Chips"}
 TARGET_SIZES = {"ball": (0.05, 0.05, 0.05),             # the old picker ball, 5 cm
@@ -94,23 +94,23 @@ TARGET_SIZES = {"ball": (0.05, 0.05, 0.05),             # the old picker ball, 5
 TARGET_TYPE = "bottle"                 # the editor starts with a bottle standing on the table
 TARGET_SIZE_RANGE = (0.02, 0.40)       # m, each size
 TARGET_BEHIND_EDGE = 0.10              # m, default centre this far behind the table's near edge (x)
-TARGET_Y = -0.20                       # m, default centre (right of G1, as the old ball)
+TARGET_Y = -0.20                       # m, default centre (right of the G1, as the old ball)
 TARGET_X_RANGE = (-0.30, 0.90)         # m, centre (pelvis frame)
 TARGET_Y_RANGE = (-0.70, 0.70)
 TARGET_Z_RANGE = (-0.70, 0.70)
-TARGET_YAW_RANGE_DEG = (-90.0, 90.0)   # turn about z; 0 = facing G1
+TARGET_YAW_RANGE_DEG = (-90.0, 90.0)   # turn about z; 0 = facing the G1
 # Plan pick over the table: when the hand starts below the top, a first move raises the palm centre to
 # top + SCENE_MARGIN + HAND_CAPSULE_RADIUS + this, so the pre-grasp swing passes over the near edge.
 PICK_TABLE_CLEARANCE = 0.05
 # Plan pick tries arm x approach x hand orientation candidates; one that cannot succeed (e.g. reaching
 # across the body) used to search for minutes. It now gives up after this many seconds with the reasons.
-# Measured on G1's Jetson 2026-10-28: valid picks 3.5–80 s (a side pick with a rolled hand), refusals
+# Measured on the G1's Jetson 2026-10-28: valid picks 3.5–80 s (a side pick with a rolled hand), refusals
 # 16 s – 6 min. The editor shows progress and has a Cancel button; this is only the safety limit.
 PICK_TIME_LIMIT_S = float(os.environ.get("MOTION_STUDIO_PICK_TIME_LIMIT_S", "180"))
 # Approach order per target (Plan pick tries them in this order): a lying chips bag is taken from above.
 PICK_APPROACH_ORDER = {"chips": ("above", "front", "side")}
 
-# Relaxed rest posture for the IK null-space pull: G1's arm-server idle pose
+# Relaxed rest posture for the IK null-space pull: the G1's arm-server idle pose
 # (humanoid-g1 upper_body/arm_positions.py IdlePosition), mirrored between arms. VERIFY in preview.
 Q_REST = {
     "left":  [0.25,  0.432, -0.01, 1.05,  0.08, 0.05,  0.01],
@@ -123,7 +123,7 @@ ARM_SERVER_IDLE = {
     "left":  [0.25,  0.43197, -0.01, 1.05,  0.08, 0.05,  0.01],
     "right": [0.25, -0.43197,  0.01, 1.05, -0.08, 0.05, -0.01],
 }
-# Default home = G1's own default arm position (measured 2026-10-22 via player.py --read-pose,
+# Default home = the G1's own default arm position (measured 2026-10-22 via player.py --read-pose,
 # both arms averaged and mirrored): elbows ~56 deg, upper arms slightly forward/out. VERIFY.
 HOME = {"left": [0.29, 0.22, -0.03, 0.98, 0.11, 0.02, -0.02],
         "right": [0.29, -0.22, 0.03, 0.98, -0.11, 0.02, 0.02]}
@@ -169,14 +169,14 @@ LOOP_LATE_ABORT_S = 0.3
 ARM_SDK_LOCK = os.environ.get("G1_ARM_SDK_LOCK", "/tmp/g1_arm_sdk.lock")
 
 # ── Motor temperatures (display only: the Robot tab and the 3D model; never affects playback) ──────
-# rt/lowstate reports two temperatures per motor (°C); the higher one decides the colour. G1 at rest
+# rt/lowstate reports two temperatures per motor (°C); the higher one decides the colour. The G1 at rest
 # (2026-10-29): legs 34-47 °C, shoulders 53-60 °C, wrists/waist ~50 °C.
 MOTOR_COUNT = 29                       # body motors in rt/lowstate (legs 0-11, waist 12-14, arms 15-28)
 TEMP_WARN_C = 60                       # orange from here
 TEMP_HOT_C = 75                        # red from here
 
 # ── Inspire hands (G1: serial Modbus via third_party/inspire_hand, not DDS) ─────────────────
-# Stable by-id names of G1's 4-port FTDI adapter, as in g1_stack/config/humanoid-g1.env (verified on G1
+# Stable by-id names of the G1's 4-port FTDI adapter, as in g1_stack/config/humanoid-g1.env (verified on the G1
 # 2026-10-26, each port moved one hand): if01 = RIGHT, if02 = LEFT. ttyUSB numbers can swap after a replug.
 _HAND_BY_ID = "/dev/serial/by-id/usb-FTDI_USB__-__Serial_Converter_FTANPV60-if0{}-port0"
 LEFT_HAND_PORT = os.environ.get("LEFT_HAND_PORT", _HAND_BY_ID.format(2))
@@ -188,11 +188,11 @@ REAL_ROBOT_LOCKOUT = ""   # unlocked 2026-10-22 for the supervised re-test after
 ARM_SERVER_UNIT = "g1-armserver"       # must be stopped while the player runs (single rt/arm_sdk writer)
 
 # ── Robot backend: where the editor's robot actions run ─────────────────────────────────────────
-# local  = player.py as a process next to the editor (the editor runs on G1; the default, as before).
-# remote = the editor runs on a PC and talks over Wi-Fi to g1_agent.py on G1, which runs player.py
-#          there (all of the player's checks stay on G1). See README "Remote mode".
+# local  = player.py as a process next to the editor (the editor runs on the G1; the default, as before).
+# remote = the editor runs on a PC and talks over Wi-Fi to g1_agent.py on the G1, which runs player.py
+#          there (all of the player's checks stay on the G1). See README "Remote mode".
 ROBOT_BACKEND = os.environ.get("MOTION_STUDIO_ROBOT", "remote").strip().lower()   # default: editor on the PC + G1 agent
-# G1's address on the Wi-Fi: the one place to change when it moves (run_ui.sh and deploy/deploy_g1.sh read
+# The G1's address on the Wi-Fi: the one place to change when it moves (run_ui.sh and deploy/deploy_g1.sh read
 # this line too). G1_HOST overrides it for one run: G1_HOST=192.168.2.50 ./run_ui.sh
 DEFAULT_G1_HOST = "192.168.2.207"
 G1_HOST = (os.environ.get("G1_HOST", "").strip() or DEFAULT_G1_HOST).split("@")[-1]

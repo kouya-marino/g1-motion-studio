@@ -247,7 +247,7 @@ class Session:
         mir = bool(res["plan"].get("mirrored"))
         disp = lambda p: [float(p[0]), -float(p[1]) if mir else float(p[1]), float(p[2])]
         pts = {k: disp(p) for k, p in (res["plan"].get("points") or {}).items()}
-        g1 = {k: disp(p) for k, p in (res["plan"].get("points_g1") or {}).items() if k in res.get("points", {})}
+        g1_pts = {k: disp(p) for k, p in (res["plan"].get("points_g1") or {}).items() if k in res.get("points", {})}
         rp = ((res.get("check") or {}).get("raise") or {}).get("point") or res.get("points", {}).get("side")
         if rp:
             pts["side"] = disp(rp)
@@ -266,7 +266,7 @@ class Session:
                 "retry": res.get("retry"), "start": res["start"], "start_mode": res["start_mode"],
                 "code": res["code"], "commit": res["commit"], "calc_s": res.get("calc_s"),
                 "max_joint_speed": res.get("max_joint_speed"),
-                "plan_points": pts, "g1_points": g1, "actual_points": simcore.actual_points(self.rec, rec_arm),
+                "plan_points": pts, "g1_points": g1_pts, "actual_points": simcore.actual_points(self.rec, rec_arm),
                 "tip": cl["tip"] if cl else [], "q_start": np.asarray(res["q_start"]).tolist(),
                 "rules": {"hover": [aa.POTATO_SL_PRE_M, hov], "lower": res["plan"].get("touch_dz", aa.POTATO_SL_TOUCH_DZ),
                           "slide": aa.POTATO_SL_INSERT_M, "lift": aa.POTATO_SL_LIFT_M},

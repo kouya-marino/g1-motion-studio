@@ -1,6 +1,6 @@
 """Self-collision checking for the G1 arms (detection only, no planning).
 
-The full 29-DoF model with the URDF collision geometry. Legs at G1's standing angles
+The full 29-DoF model with the URDF collision geometry. Legs at the G1's standing angles
 (config.STANDING_LEGS), waist at zero. A pose is rejected when an arm or hand comes within
 COLLISION_MARGIN of the body (or of an optional ENV_BOXES box).
 
@@ -11,7 +11,7 @@ checked. With the hand-less model: one capsule per wrist (HAND_CAPSULE_*).
 
 Speed: the hand links add ~930 pairs to ~430. A hand pair is only handed to coal when the bounding spheres of
 its two shapes come within the margin; the answer is the same (tests/test_inspire_hands.py) at 3.8 instead of
-9 ms per pose on G1's Jetson (hand-less model: 2.9 ms).
+9 ms per pose on the G1's Jetson (hand-less model: 2.9 ms).
 
 Scene obstacles (scene.py, e.g. the table top) are set with set_scene() / using_scene(): every arm link
 and both hands must stay SCENE_MARGIN away from them. They are checked after the body, by every check()
@@ -20,7 +20,7 @@ and check_traj(), so every path that checks self-collision checks the scene too.
 Whole body (whole_body=True, the Whole body tab): every link below the pelvis moves (legs, waist, torso,
 head, arms, hands); check() then takes the legs and the waist too, and set_obstacles() places obstacles
 by any pose (the table is fixed on the floor while the pelvis moves). Pairs are chosen as for the arms:
-not 2 joints apart or less, and not already in contact at G1's standing pose. What the URDF allows for
+not 2 joints apart or less, and not already in contact at the G1's standing pose. What the URDF allows for
 the legs: hip, thigh (hip yaw link), shin (knee link) and ankle pitch link are meshes; a FOOT has no
 shape, only its four 5 mm sole corner spheres, so foot vs foot or foot vs the other shin is not seen.
 Pairs in contact while standing (e.g. the thighs against the pelvis) are never checked. floor_hit()
@@ -58,7 +58,7 @@ FEET = ("ankle_pitch", "ankle_roll")      # links that may touch the floor (floo
 def _q_full(model: pin.Model, q_arms: Dict[str, Sequence[float]],
             fingers: Optional["fingers_mod.Fingers"] = None, hands: Hands = None,
             legs: Optional[Dict[str, Sequence[float]]] = None, waist: Optional[Sequence[float]] = None) -> np.ndarray:
-    """Full configuration: the given arms, the legs (default G1's standing legs), the waist (default
+    """Full configuration: the given arms, the legs (default the G1's standing legs), the waist (default
     zero), fingers (if the model has them) at the hand values {side: 0..1} (default open)."""
     q = pin.neutral(model)
     for side, vals in (legs or config.STANDING_LEGS).items():

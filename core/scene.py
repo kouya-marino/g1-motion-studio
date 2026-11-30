@@ -1,4 +1,4 @@
-"""Scene objects around G1 (no GUI): what the editor draws and what the collision check avoids.
+"""Scene objects around the G1 (no GUI): what the editor draws and what the collision check avoids.
 
 Everything is in the pelvis frame (origin = pelvis, x forward, y left, z up, metres). Scene objects are
 described from the floor (a table is "76.5 cm high"); `pelvis_height` (pelvis origin above the floor,
@@ -50,7 +50,7 @@ def _number(d: dict, key: str, where: str, lo_hi: Tuple[float, float]) -> float:
 
 @dataclass(frozen=True)
 class Table:
-    """A table in front of G1: fixed size (config.TABLE_*), adjustable height, distance and shift.
+    """A table in front of the G1: fixed size (config.TABLE_*), adjustable height, distance and shift.
 
     height: floor to the TOP surface; edge_x: near edge in front of the pelvis origin; shift_y: table
     centre left (+) / right (-); pelvis_height: pelvis origin above the floor used to place it.
@@ -136,7 +136,7 @@ class Target:
 
     size: (depth x, width y, height z) before the yaw (a bottle: diameter, diameter, height; a ball: its
     diameter three times); position: its CENTRE in the pelvis frame = the grasp point; yaw_deg: turn about
-    z (0 = facing G1). Without a position it stands on the default table, TARGET_BEHIND_EDGE behind the
+    z (0 = facing the G1). Without a position it stands on the default table, TARGET_BEHIND_EDGE behind the
     near edge at y = TARGET_Y. Not an obstacle: the hand closes on it. The editor draws it (with its gizmo),
     so visuals() is empty."""
     KEY = "target"
@@ -239,7 +239,7 @@ KINDS = {Table.KEY: Table, Target.KEY: Target}
 
 @dataclass(frozen=True)
 class Scene:
-    """The objects around G1, by key (at most one of each kind for now)."""
+    """The objects around the G1, by key (at most one of each kind for now)."""
     objects: Dict[str, object] = field(default_factory=dict)
 
     @classmethod
