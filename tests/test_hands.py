@@ -66,3 +66,36 @@ def test_default_ports_are_g1s_by_id_names():
                          check=True).stdout.split()
     by_id = "/dev/serial/by-id/usb-FTDI_USB__-__Serial_Converter_FTANPV60-if0{}-port0"
     assert out == [by_id.format(2), by_id.format(1)]
+
+
+def test_thumb_first_turns_the_thumb_then_bends():
+    """A thumb-first value (negative): from open down to INSPIRE_THUMB_FIRST only the thumb rotation moves (to opposed),
+    below it the fingers and the thumb bend. Open and closed are the same as the plain closing."""
+    o, rc, split = config.INSPIRE_OPEN_VALUE, config.INSPIRE_THUMB_ROTATE_CLOSED, config.INSPIRE_THUMB_FIRST
+    tf = hands.thumb_first
+    assert hands.angles_for(tf(1.0)) == hands.angles_for(1.0)
+    assert hands.angles_for(tf(0.0)) == hands.angles_for(0.0)
+    turned = hands.angles_for(tf(split))
+    assert turned[:5] == [o] * 5 and turned[5] == rc                     # fingers open, thumb opposed
+    half_bend = hands.angles_for(tf(split / 2))
+    assert all(0 < a < o for a in half_bend[:5]) and half_bend[5] == rc
+    prev = None
+    for v in [i / 100 for i in range(100, -1, -1)]:                    # closing never goes back and forth
+        a = hands.angles_for(tf(v))
+        if prev is not None:
+            assert all(x <= y for x, y in zip(a, prev))
+        prev = a
+    plain = hands.angles_for(0.5)                                      # plain values unchanged: all together
+    assert plain[0] == o // 2 and rc < plain[5] < o
+    assert hands.open_fraction(tf(0.3)) == 0.3
+
+
+def test_the_driver_keeps_the_thumb_first_sign():
+    FakeHand.instances = []
+    h = hands.Hands(sides=("left",), hand_factory=FakeHand)
+    h.set(hands.thumb_first(0.5), 1.0)
+    deadline = time.time() + 2
+    while time.time() < deadline and not FakeHand.instances[0].writes:
+        time.sleep(0.01)
+    h.close()
+    assert FakeHand.instances[0].writes[-1] == hands.angles_for(hands.thumb_first(0.5))

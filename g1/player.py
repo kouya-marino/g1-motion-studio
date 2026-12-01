@@ -387,8 +387,12 @@ class Player:
             r = x - i
             return {s: arrs[s][i] + r * (arrs[s][i + 1] - arrs[s][i]) for s in config.SIDES}
 
-        def hand_at(f):
-            return {s: step["hand_start"][s] + f * (step["hand_end"][s] - step["hand_start"][s]) for s in config.SIDES}
+        first = step.get("thumb_first", [])
+
+        def hand_at(f):           # negative: thumb first, then bend (hands.angles_for)
+            return {s: (-1.0 if s in first else 1.0) * (step["hand_start"][s] + f * (step["hand_end"][s]
+                                                                              - step["hand_start"][s]))
+                    for s in config.SIDES}
 
         self._segment(dur, q_at, lambda f: 1.0, hand_at)
 

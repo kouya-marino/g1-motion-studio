@@ -39,6 +39,7 @@ class Block:
     end_q: np.ndarray               # (7,) joint target; for a line block, the end of its built path
     target: Optional[pin.SE3] = None
     traj: Optional[np.ndarray] = None   # (n, 7) after build
+    thumb_first: bool = False           # the hand turns its thumb first, then bends (core.hands.angles_for)
 
     @property
     def i0(self) -> int:
@@ -188,7 +189,8 @@ def sample(tl: Timeline) -> Tuple[Dict[str, np.ndarray], Dict[str, np.ndarray]]:
             q[at:b.i0] = cur_q
             h[at:b.i0] = cur_h
             q[b.i0:b.i1 + 1] = b.traj
-            h[b.i0:b.i1 + 1] = np.linspace(cur_h, b.hand_end, b.k + 1)
+            seg = np.linspace(cur_h, b.hand_end, b.k + 1)
+            h[b.i0:b.i1 + 1] = -seg if b.thumb_first else seg       # negative: thumb first (hands.angles_for)
             cur_q, cur_h, at = b.traj[-1], float(b.hand_end), b.i1 + 1
         q[at:] = cur_q
         h[at:] = cur_h
@@ -219,8 +221,9 @@ def compile_steps(tl: Timeline) -> List[dict]:
         name = f"{a / RATE:.1f}–{b / RATE:.1f} s: {what}"
         steps.append(sq.make_step(name, "joint", (b - a) / RATE,
                                   {s: q[s][a:b + 1] for s in config.SIDES},
-                                  {s: h[s][a] for s in config.SIDES},
-                                  {s: h[s][b] for s in config.SIDES}, arm=arm))
+                                  {s: abs(float(h[s][a])) for s in config.SIDES},
+                                  {s: abs(float(h[s][b])) for s in config.SIDES}, arm=arm,
+                                  thumb_first=sorted({blk.side for blk in active if blk.thumb_first})))
     return steps
 
 
@@ -236,7 +239,8 @@ def to_json(tl: Timeline) -> dict:
         lanes[s] = [{"id": b.id, "name": b.name, "kind": b.kind, "start": float(b.start),
                      "duration": float(b.duration), "hand_end": float(b.hand_end),
                      "end_q": [float(v) for v in b.end_q],
-                     "target": None if b.target is None else _se3_json(b.target)}
+                     "target": None if b.target is None else _se3_json(b.target),
+                     **({"thumb_first": True} if b.thumb_first else {})}
                     for b in sorted(tl.lanes[s], key=lambda b: b.start)]
     return {"lanes": lanes}
 
@@ -250,7 +254,7 @@ def from_json(d: dict, home) -> Timeline:
             tl.lanes[s].append(Block(
                 str(e.get("id") or new_id()), s, e["name"], e["kind"], float(e["start"]),
                 float(e["duration"]), float(e["hand_end"]), np.array(e["end_q"], dtype=float),
-                None if tg is None else gc.se3_from(tg["pos"], tg["wxyz"])))
+                None if tg is None else gc.se3_from(tg["pos"], tg["wxyz"]), thumb_first=bool(e.get("thumb_first"))))
     return tl
 
 
@@ -281,6 +285,7 @@ def from_steps(seq: dict) -> Timeline:
                 target = gc.se3_from(tg["pos"], tg["wxyz"])
             kind = "line" if target is not None else "joint"
             tl.lanes[s].append(Block(new_id(), s, st["name"], kind, i0 / RATE, k / RATE,
-                                     float(st["hand_end"][s]), np.array(tr[s][-1]), target))
+                                     float(st["hand_end"][s]), np.array(tr[s][-1]), target,
+                                     thumb_first=s in st.get("thumb_first", [])))
         i0 += k
     return tl

@@ -390,3 +390,39 @@ def test_first_roll_is_tried_first(studio):
     v = studio.orientation_variants("right", "front", -90.0)
     assert v[0][:2] == (0, -90.0)
     assert len(v) == len(studio.orientation_variants("right", "front"))
+
+
+def test_bottle_grasp_and_release_turn_the_thumb_first(studio):
+    """Plan pick with thumb_first: the grasp and the release blocks are thumb first; the compiled steps carry it,
+    the file keeps it, and the player sends negative (thumb-first) hand values during them."""
+    from g1 import player
+    from core import sequence as sq
+    side, _, ids = studio.plan_pick(studio.grasp_point(), arm="right", replace=True,
+                                    grasp_radius=studio.grasp_radius(), put_back=True, thumb_first=True)
+    blocks = {studio.tl.find(i).name: studio.tl.find(i) for i in ids}
+    assert blocks["grasp"].thumb_first and blocks["release"].thumb_first
+    assert not blocks["approach"].thumb_first and not blocks["lift"].thumb_first
+    path = studio.save("thumb_check")
+    seq = player.load_sequence(path)
+    marked = [st for st in seq["steps"] if st.get("thumb_first")]
+    assert marked and all(st["thumb_first"] == ["right"] for st in marked)
+    assert all(0 <= st["hand_start"]["right"] <= 1 and 0 <= st["hand_end"]["right"] <= 1 for st in seq["steps"])
+    grasp = next(st for st in marked if st["hand_end"]["right"] < st["hand_start"]["right"])
+    h = sq.step_hands(grasp, 11)["right"]
+    assert h[0] <= 0 and h[-1] <= 0 and abs(h[0]) > abs(h[-1])            # thumb first, closing
+    with open(path) as f:
+        d = json.load(f)
+    lanes = d["timeline"]["lanes"]["right"]
+    assert [e.get("thumb_first", False) for e in lanes if e["name"] in ("grasp", "release")] == [True, True]
+
+
+def test_chips_grasp_closes_all_together(studio):
+    tg = scn.Target("chips")
+    studio.set_target(tg)
+    studio.place_target_on_table()
+    goal = studio.grasp_point() + [0.0, 0.0, config.PICK_SAG_COMPENSATION_CM["chips"] / 100]
+    side, _, ids = studio.plan_pick(goal, arm="right", replace=True, put_back=True,
+                                    approaches=config.PICK_APPROACH_ORDER["chips"],
+                                    first_roll=config.PICK_FIRST_ROLL["chips"],
+                                    thumb_first="chips" in config.PICK_THUMB_FIRST)
+    assert not any(studio.tl.find(i).thumb_first for i in ids)

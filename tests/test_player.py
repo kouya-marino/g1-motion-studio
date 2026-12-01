@@ -433,3 +433,27 @@ def test_player_releases_the_lock_when_it_ends(monkeypatch, tmp_path):
     monkeypatch.setattr(player, "arm_server_active", lambda: True)   # stops right after taking the lock
     assert player.main([EXAMPLE, "--yes"]) == 2
     os.close(player.acquire_arm_lock(path))
+
+
+def test_a_thumb_first_step_sends_thumb_first_hand_values(seq):
+    """A step marked thumb_first: the player sends negative hand values for that hand (hands.angles_for: thumb
+    first, then bend); the other hand and other steps stay plain."""
+    class FakeHands:
+        def __init__(self):
+            self.sent = []
+
+        def set(self, left, right):
+            self.sent.append((left, right))
+    s = copy.deepcopy(seq)
+    st = s["steps"][0]
+    st["hand_start"], st["hand_end"] = {"left": 1.0, "right": 1.0}, {"left": 1.0, "right": 0.0}
+    st["thumb_first"] = ["right"]
+    clock = Clock()
+    io = FakeIO(clock, _measured(s))
+    h = FakeHands()
+    p = player.Player(io, hands=h, now=clock.now, sleep=clock.sleep, log=lambda *_: None)
+    p.ramp_in(_measured(s))
+    p.play_step(st)
+    rights = [r for _, r in h.sent]
+    assert all(r <= 0 for r in rights) and rights[-1] == pytest.approx(0.0)
+    assert all(left == 1.0 for left, _ in h.sent)

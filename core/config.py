@@ -117,6 +117,7 @@ PICK_TIME_LIMIT_S = float(os.environ.get("MOTION_STUDIO_PICK_TIME_LIMIT_S", "180
 # above and side after that.
 PICK_APPROACH_ORDER = {"chips": ("front", "above", "side")}
 PICK_FIRST_ROLL = {"chips": {"right": -90.0, "left": 90.0}}
+PICK_THUMB_FIRST = ("bottle", "ball")     # Plan pick: these grasps (and releases) turn the thumb first
 PICK_TURN_RAISE = 0.10                 # m, a pick whose joint pre-grasp would dip into the table: the hand turns
                                        # this far above the "above table" spot first ("turn hand")
 # Sag compensation (Plan pick aims this much higher), per target kind, in cm. The arms hang 5-6 cm below their
@@ -196,6 +197,10 @@ LEFT_HAND_PORT = os.environ.get("LEFT_HAND_PORT", _HAND_BY_ID.format(2))
 RIGHT_HAND_PORT = os.environ.get("RIGHT_HAND_PORT", _HAND_BY_ID.format(1))
 INSPIRE_OPEN_VALUE = 1000              # register value for fully open (0 = closed). VERIFY
 INSPIRE_THUMB_ROTATE_CLOSED = 150      # thumb rotation kept across the palm when "closed". VERIFY
+# "Thumb first" closing (steps marked thumb_first, e.g. Plan pick's bottle grasp and release): from open down to
+# INSPIRE_THUMB_FIRST only the thumb rotation moves (to INSPIRE_THUMB_ROTATE_CLOSED, opposed to the fingers), the
+# fingers stay open; below it the fingers and the thumb bend. Opening backwards. Other steps close everything together.
+INSPIRE_THUMB_FIRST = 0.5
 # Set to a reason string to refuse every real (non-dry-run) playback; "" allows it.
 REAL_ROBOT_LOCKOUT = ""   # unlocked 2026-10-22 for the supervised re-test after the waist fix
 ARM_SERVER_UNIT = "g1-armserver"       # must be stopped while the player runs (single rt/arm_sdk writer)

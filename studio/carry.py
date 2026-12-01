@@ -32,7 +32,7 @@ class Carry:
         e.g. the live view while no run drives the hands: nothing is picked up or let go)."""
         if self.pose is None:
             return None
-        hands = hands or {}
+        hands = {s: (None if v is None else abs(float(v))) for s, v in (hands or {}).items()}   # < 0: thumb first
         if self.side is not None:
             h = hands.get(self.side)
             if h is not None and h > OPEN:

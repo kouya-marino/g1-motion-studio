@@ -366,7 +366,8 @@ class Studio:
         return out
 
     def _pick(self, base: tlm.Timeline, arm: str, obj_xyz, rotation: np.ndarray, approach: str,
-              approach_dist: float, lift: float, put_back: bool = False) -> Tuple[tlm.Timeline, List[str]]:
+              approach_dist: float, lift: float, put_back: bool = False,
+              thumb_first: bool = False) -> Tuple[tlm.Timeline, List[str]]:
         """Built copy of `base` with the pick blocks appended to `arm`'s lane (nothing committed).
         With the table on and the hand below its top, an "above table" joint move comes first."""
         if approach not in APPROACH_DIRS:
@@ -378,18 +379,18 @@ class Studio:
         if not ok:
             raise StepError("pick: the pre-grasp pose is out of reach")
         if not self._needs_raise(arm, q_prev, obj):
-            return self._pick_from(base, arm, obj, rotation, q_pre, None, lift, offset, put_back)
+            return self._pick_from(base, arm, obj, rotation, q_pre, None, lift, offset, put_back, thumb_first)
         last = StepError("pick: the hand cannot be raised above the table")
         for q_up in self._above_table(arm, q_prev, base):
             try:
-                return self._pick_from(base, arm, obj, rotation, q_pre, q_up, lift, offset, put_back)
+                return self._pick_from(base, arm, obj, rotation, q_pre, q_up, lift, offset, put_back, thumb_first)
             except StepError as e:
                 last = e
         raise last
 
     def _pick_from(self, base: tlm.Timeline, arm: str, obj: np.ndarray, rotation: np.ndarray,
                    q_pre: np.ndarray, q_up: Optional[np.ndarray], lift: float, offset: Optional[np.ndarray] = None,
-                   put_back: bool = False) -> Tuple[tlm.Timeline, List[str]]:
+                   put_back: bool = False, thumb_first: bool = False) -> Tuple[tlm.Timeline, List[str]]:
         """The pick blocks (after an "above table" move to q_up unless None), built, nothing committed.
         The pre-grasp is a joint move, which is straight in the joints but not for the hand: it can dip, e.g. into
         the table between "above table" (hand forward) and a palm-down grasp. On a collision a "turn hand" step is
@@ -399,7 +400,8 @@ class Studio:
         first = None
         for mode in modes:
             try:
-                return self._pick_blocks(base, arm, obj, rotation, q_pre, q_up, lift, mode, offset, put_back)
+                return self._pick_blocks(base, arm, obj, rotation, q_pre, q_up, lift, mode, offset, put_back,
+                                         thumb_first)
             except StepError as e:
                 first = first or e
                 if "collision" not in str(first):
@@ -408,7 +410,8 @@ class Studio:
 
     def _pick_blocks(self, base: tlm.Timeline, arm: str, obj: np.ndarray, rotation: np.ndarray,
                      q_pre: np.ndarray, q_up: Optional[np.ndarray], lift: float, mode: str,
-                     offset: Optional[np.ndarray], put_back: bool) -> Tuple[tlm.Timeline, List[str]]:
+                     offset: Optional[np.ndarray], put_back: bool,
+                     thumb_first: bool = False) -> Tuple[tlm.Timeline, List[str]]:
         q_turn = None
         if mode == "turn":
             up = self.arms[arm].fk(q_up).translation + [0.0, 0.0, config.PICK_TURN_RAISE]
@@ -422,9 +425,9 @@ class Studio:
             new = base.copy()
             t = t0
 
-            def add(name, kind, dur, hand, end_q, target=None):
+            def add(name, kind, dur, hand, end_q, target=None, thumb=False):
                 nonlocal t
-                b = tlm.Block(tlm.new_id(), arm, name, kind, t, dur, hand, np.array(end_q), target)
+                b = tlm.Block(tlm.new_id(), arm, name, kind, t, dur, hand, np.array(end_q), target, thumb_first=thumb)
                 new.lanes[arm].append(b)
                 t = round(t + dur, 6)
                 return b
@@ -440,7 +443,7 @@ class Studio:
             try:
                 # grasp holds where the approach ends: build in two passes
                 q_grasp = tlm.build(new, self.arms, self.cc).find(appr.id).end_q
-                add("grasp", "joint", 1.0, 0.0, q_grasp)
+                add("grasp", "joint", 1.0, 0.0, q_grasp, thumb=thumb_first)
                 if lift > 0:
                     add("lift", "line", _grid_up(1.0 * scale), 0.0, q_grasp,
                         pin.SE3(rotation, obj + [0.0, 0.0, lift]))
@@ -450,7 +453,7 @@ class Studio:
                     # hip or the table's near edge)
                     if lift > 0:
                         add("put down", "line", _grid_up(1.0 * scale), 0.0, q_grasp, pin.SE3(rotation, obj))
-                    add("release", "joint", 1.0, 1.0, q_grasp)
+                    add("release", "joint", 1.0, 1.0, q_grasp, thumb=thumb_first)
                     if offset is not None:
                         add("back out", "line", _grid_up(2.0 * scale), 1.0, q_pre, pin.SE3(rotation, obj + offset))
                     else:
@@ -467,13 +470,14 @@ class Studio:
         raise AssertionError("unreachable")
 
     def add_pick(self, arm: str, obj_xyz, rotation: np.ndarray, approach: str = "front",
-                 approach_dist: float = 0.10, lift: float = 0.08, put_back: bool = False) -> List[str]:
+                 approach_dist: float = 0.10, lift: float = 0.08, put_back: bool = False,
+                 thumb_first: bool = False) -> List[str]:
         """Pre-grasp (joint 1.5 s, hand opens), approach (line 2.0 s), grasp (1.0 s, hand closes),
         lift (line 1.0 s; left out when lift <= 0), back to back at the end of `arm`'s lane. Over the
         table (on, object above its top, hand below the clearance height) an "above table" joint move
         (1.5 s) raises the hand first. `put_back`: then put down, release, back out and back above the table.
         Hand orientation = `rotation`. All or nothing. Returns the new block ids."""
-        built, ids = self._pick(self.tl, arm, obj_xyz, rotation, approach, approach_dist, lift, put_back)
+        built, ids = self._pick(self.tl, arm, obj_xyz, rotation, approach, approach_dist, lift, put_back, thumb_first)
         self._push(built)
         return ids
 
@@ -540,7 +544,8 @@ class Studio:
     def plan_pick(self, obj_xyz, approach_dist: float = 0.10, lift: float = 0.08,
                   replace: bool = False, arm: str = "auto", approaches=None,
                   progress=None, cancel=None, grasp_radius: float = 0.0, put_back: bool = False,
-                  first_roll: Optional[Dict[str, float]] = None) -> Tuple[str, str, List[str]]:
+                  first_roll: Optional[Dict[str, float]] = None,
+                  thumb_first: bool = False) -> Tuple[str, str, List[str]]:
         """Pick the object at obj_xyz automatically: the arm on the object's side first, then the
         other; approaches front, above, side; for each, hand orientations from orientation_variants().
         The first candidate that is reachable, collision-free and within the speed limit wins; its
@@ -553,7 +558,8 @@ class Studio:
         palm centre goes to its surface, `grasp_radius` from the centre along the way the palm faces in that
         candidate's hand orientation (config.PALM_NORMAL_TCP): the right hand takes a bottle at its right side.
         `put_back`: after the lift the object is put down, released, and the hand backs out the way it came
-        (add_pick). `first_roll` {side: deg}: the hand roll tried first (config.PICK_FIRST_ROLL)."""
+        (add_pick). `first_roll` {side: deg}: the hand roll tried first (config.PICK_FIRST_ROLL). `thumb_first`: the
+        grasp (and release) turn the thumb first, then bend (config.INSPIRE_THUMB_FIRST; a bottle or a ball)."""
         obj = np.asarray(obj_xyz, dtype=float)
         deadline = time.monotonic() + config.PICK_TIME_LIMIT_S
         sides = ["right", "left"] if obj[1] <= 0 else ["left", "right"]
@@ -579,7 +585,7 @@ class Studio:
                 reasons.setdefault("out of reach", f"{side}/{approach}")
                 continue
             try:
-                built, ids = self._pick(base, side, goal, rot, approach, approach_dist, lift, put_back)
+                built, ids = self._pick(base, side, goal, rot, approach, approach_dist, lift, put_back, thumb_first)
             except StepError as e:
                 reasons.setdefault(str(e).split(":")[0], str(e))
                 continue
@@ -1645,7 +1651,7 @@ class EditorApp:
                 t = b.start + b.duration if b is not None else self.studio.total_time()
                 self.q, self.hands = self.studio.pose_at(t)
                 for s, sl in self.hand_sliders.items():
-                    sl.value = round(float(self.hands[s]), 2)
+                    sl.value = round(abs(float(self.hands[s])), 2)      # < 0 while a thumb-first block moves
                 self._refresh(move_gizmo=True)
 
     def _tl_state(self) -> dict:
@@ -2050,7 +2056,7 @@ class EditorApp:
                 progress=lambda i, n, what: self._say(f"planning: trying {what} ({i} of {n}) — "
                                                       "Cancel planning stops it"),
                 cancel=self._plan_cancel, grasp_radius=self.studio.grasp_radius(), put_back=put_back,
-                first_roll=config.PICK_FIRST_ROLL.get(tg.kind))
+                first_roll=config.PICK_FIRST_ROLL.get(tg.kind), thumb_first=tg.kind in config.PICK_THUMB_FIRST)
         finally:
             self.plan_btn.disabled, self.plan_cancel_btn.disabled = False, True
         self.sel = ids[0]

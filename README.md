@@ -230,6 +230,12 @@ palm-down chips grasp is aimed 5 cm higher by default (`PICK_SAG_COMPENSATION_CM
 A pre-grasp joint move that would dip into the table (a joint move is straight in the joints, not for the hand)
 gets a **turn hand** step: the hand turns to the grasp orientation `PICK_TURN_RAISE` above the "above table" spot.
 
+**Thumb first** (bottle and ball, `PICK_THUMB_FIRST`): Plan pick's grasp and release turn the thumb first, then
+bend: from open down to `INSPIRE_THUMB_FIRST` (0.5) only the thumb rotation moves, to `INSPIRE_THUMB_ROTATE_CLOSED`
+(opposed to the fingers, about 90 deg), with the fingers still open; then fingers and thumb bend round the object.
+Opening runs backwards. The steps carry `"thumb_first": ["right"]` in the file; all other steps (and the chips grasp)
+close everything together as before.
+
 In **Play preview** and the **live robot view** the object goes with the hand that grasps it: when a hand closes
 with the palm within 12 cm of the object it is carried along, and it stays where the hand opens (`studio/carry.py`;
 display only, the target's planned position does not change, and it is back in place when the preview or live view

@@ -33,7 +33,7 @@ def _r(x):
 
 def make_step(name: str, kind: str, duration: float, traj: Dict[str, np.ndarray],
               hand_start: Dict[str, float], hand_end: Dict[str, float],
-              arm: Optional[str] = None, target: Optional[dict] = None) -> dict:
+              arm: Optional[str] = None, target: Optional[dict] = None, thumb_first=None) -> dict:
     step = {
         "name": name,
         "type": kind,
@@ -44,6 +44,8 @@ def make_step(name: str, kind: str, duration: float, traj: Dict[str, np.ndarray]
     }
     if arm is not None:
         step["arm"] = arm                       # "left", "right" or "both" (arms that move)
+    if thumb_first:
+        step["thumb_first"] = [s for s in config.SIDES if s in thumb_first]   # these hands: thumb first, then bend
     if kind == "line":
         if arm == "both":
             step["target"] = {s: {"pos": _r(target[s]["pos"]), "wxyz": _r(target[s]["wxyz"])} for s in config.SIDES}
@@ -170,6 +172,9 @@ def validate_sequence(src) -> dict:
                 v = h.get(s)
                 if not isinstance(v, (int, float)) or not 0.0 <= v <= 1.0:
                     raise SequenceError(f"{where}: {key}.{s} must be between 0 (closed) and 1 (open)")
+        tf = st.get("thumb_first", [])
+        if not isinstance(tf, list) or any(s not in config.SIDES for s in tf):
+            raise SequenceError(f"{where}: thumb_first must be a list of 'left' / 'right'")
         traj = st.get("traj")
         if not isinstance(traj, dict):
             raise SequenceError(f"{where}: missing traj")
@@ -235,6 +240,16 @@ def safety_problems(seq: dict, checker=None, max_speed: float = config.MAX_JOINT
     return _step_problems(seq, None, max_speed, peak)
 
 
+def step_hands(st: dict, n: int) -> Dict[str, np.ndarray]:
+    """The hand values over a step's n samples, as the player sends them: linear from hand_start to hand_end, negative
+    for the hands in the step's thumb_first (core.hands.angles_for: thumb first, then bend)."""
+    out = {}
+    for s in config.SIDES:
+        h = np.linspace(st.get("hand_start", {}).get(s, 1.0), st.get("hand_end", {}).get(s, 1.0), n)
+        out[s] = -h if s in st.get("thumb_first", []) else h
+    return out
+
+
 def _step_problems(seq, checker, max_speed, peak) -> List[str]:
     problems = limit_problems(seq)
     for i, st in enumerate(seq["steps"], start=1):
@@ -244,8 +259,7 @@ def _step_problems(seq, checker, max_speed, peak) -> List[str]:
             problems.append(f"step {i} ({st['name']}): too fast, {v:.2f} rad/s (limit {max_speed})")
         if checker is not None:
             n = len(arrs[config.SIDES[0]])               # the hand moves linearly over the step (as the player)
-            hands = {s: np.linspace(st.get("hand_start", {}).get(s, 1.0), st.get("hand_end", {}).get(s, 1.0), n)
-                     for s in config.SIDES}
+            hands = step_hands(st, n)
             hit, frac = checker.check_traj(arrs, hands=hands)
             if hit:
                 problems.append(f"step {i} ({st['name']}): collision at {frac:.0%} of step: {hit}")
