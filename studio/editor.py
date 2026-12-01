@@ -40,6 +40,7 @@ from core import sequence as sq
 from studio import timeline as tlm
 from studio import status_banner
 from studio import target_models
+from studio.carry import Carry
 from studio import wholebody as wbm
 from studio import i18n
 from studio.slide_grasp_tab import SlideGraspPanel
@@ -853,6 +854,7 @@ class EditorApp:
         self.ball = self.server.scene.add_transform_controls(
             "/pick_ball", scale=0.12, disable_rotations=True, position=tg.position)
         self.obj_marker = None
+        self.carry = Carry()                       # the target carried by a hand in preview / live view (display only)
         self._target_drawn = None
         self.ball_label = None
         self._label_lock = threading.Lock()
@@ -2217,6 +2219,32 @@ class EditorApp:
         self._say(note)
         return note + "; "
 
+    # ── the target carried by a hand (display only) ──
+    def _carry_start(self) -> None:
+        tg = self.studio.target
+        if tg is not None:
+            self.carry.reset(pin.SE3(np.array(tg.rotation), np.array(tg.position, dtype=float)))
+
+    def _carry_step(self, arms, hands) -> None:
+        """Move the drawn object with the hand that holds it (Carry), relative to its gizmo."""
+        tg = self.studio.target
+        if tg is None or self.obj_marker is None or self.carry.pose is None:
+            return
+        palms = {s: self.studio.arms[s].fk(np.asarray(arms[s], dtype=float)) for s in config.SIDES}
+        pose = self.carry.update(palms, hands)
+        if pose is not None and self.carry.moved:
+            self.obj_marker.position = tuple(pose.translation - np.array(tg.position, dtype=float))
+            self.obj_marker.wxyz = gc.wxyz_of(pin.SE3(pose.rotation, np.zeros(3)))
+
+    def _carry_end(self) -> None:
+        """The drawn object back on its target pose."""
+        moved = self.carry.moved
+        self.carry.pose = None
+        tg = self.studio.target
+        if moved and tg is not None and self.obj_marker is not None:
+            self.obj_marker.position = (0.0, 0.0, 0.0)
+            self.obj_marker.wxyz = gc.wxyz_of(pin.SE3(np.array(tg.rotation), np.zeros(3)))
+
     def _animate(self, frames, duration: float, on_time=None, hands=None):
         """Show frames ({side: (n, 7)}) evenly over `duration` seconds in real time (frame k at k*dt);
         on_time(t) is called about 20 times a second (and on the last frame). hands: {side: (n,)} hand
@@ -2233,6 +2261,8 @@ class EditorApp:
             if hands is not None:
                 self.hands = {s: float(hands[s][k]) for s in config.SIDES}
             self._refresh(move_gizmo=True)
+            if self._playing:
+                self._carry_step(self.q, self.hands)
             now = time.perf_counter()
             if on_time is not None and (now - last >= 0.05 or k == n - 1):
                 last = now
@@ -2246,6 +2276,7 @@ class EditorApp:
         saved, saved_hands = _copy_q(self.q), dict(self.hands)
         tl = self.studio.tl
         home = _copy_q(tl.home)
+        self._carry_start()
         try:
             self._say(note + "preview: home")
             self.hands = {s: 1.0 for s in config.SIDES}          # a timeline starts with open hands
@@ -2269,6 +2300,7 @@ class EditorApp:
         finally:
             self.timeline_server.playhead(None)
             self.q, self.hands = saved, saved_hands
+            self._carry_end()
             self._refresh(move_gizmo=True)
             self._playing = False
 
@@ -2303,6 +2335,7 @@ class EditorApp:
         if "cmd" in state:                       # playing: the simulated CoM is the planned pose right now
             self._update_com(state["cmd"], hands=hands)
         self._update_com(arms, legs, waist, rpy, which="robot", result=r, pose=(rot, t))
+        self._carry_step(arms, hands)            # the object in the hand that holds it (hands None: unknown)
         parts = self.balance.parts(arms, legs, waist, self.PART_FRAMES, hands=hands)
         for s in config.SIDES:                   # whole-body FK: the hands follow the waist too
             if not self.capsules:
@@ -2372,6 +2405,10 @@ class EditorApp:
         self.motor_tint.show(mt.bands(self._motors) if on else None)
 
     def _set_robot_view(self, on: bool):
+        if on and not self._robot_view:
+            self._carry_start()
+        elif not on:
+            self._carry_end()
         self._robot_view = on
         self.wbp._place_gizmos()                  # the whole-body hand gizmos and points: not on the real robot
         self.wbp._draw_points()

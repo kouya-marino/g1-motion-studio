@@ -230,6 +230,11 @@ palm-down chips grasp is aimed 5 cm higher by default (`PICK_SAG_COMPENSATION_CM
 A pre-grasp joint move that would dip into the table (a joint move is straight in the joints, not for the hand)
 gets a **turn hand** step: the hand turns to the grasp orientation `PICK_TURN_RAISE` above the "above table" spot.
 
+In **Play preview** and the **live robot view** the object goes with the hand that grasps it: when a hand closes
+with the palm within 12 cm of the object it is carried along, and it stays where the hand opens (`studio/carry.py`;
+display only, the target's planned position does not change, and it is back in place when the preview or live view
+ends). In the live view this needs the hand values of a run (Use hands on).
+
 The water bottle and chips are drawn as textured models (`studio/objects/`, NVIDIA SimReady, CC BY 4.0) scaled
 to the target's size; the collision check uses the simple shapes (cylinder, box).
 
