@@ -39,6 +39,7 @@ from core import scene as scn
 from core import sequence as sq
 from studio import timeline as tlm
 from studio import status_banner
+from studio import target_models
 from studio import wholebody as wbm
 from studio import i18n
 from studio.slide_grasp_tab import SlideGraspPanel
@@ -1823,6 +1824,9 @@ class EditorApp:
                 self.obj_marker.remove()
             if tg.kind == "ball":
                 self.obj_marker = sc.add_icosphere("/pick_ball/object", radius=w / 2, color=self.TARGET_COLOR)
+            elif target_models.fitted(tg.kind, tuple(tg.size)) is not None:     # textured model (display only)
+                self.obj_marker = sc.add_mesh_trimesh("/pick_ball/object", target_models.fitted(tg.kind, tuple(tg.size)),
+                                                      wxyz=wxyz)
             elif tg.kind == "bottle":
                 import trimesh
                 cyl = trimesh.creation.cylinder(radius=w / 2, height=h, sections=24)

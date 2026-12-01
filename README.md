@@ -220,6 +220,9 @@ decided by the hand's real shape (an open hand pointing down reaches 14 cm below
   width y, height z], "position": [x, y, z] (centre, pelvis frame), "yaw_deg"}}` (metres, degrees). Files
   without a target load and keep the editor's current one.
 
+The water bottle and chips are drawn as textured models (`studio/objects/`, NVIDIA SimReady, CC BY 4.0) scaled
+to the target's size; the collision check uses the simple shapes (cylinder, box).
+
 ## Inspire hands in the model
 The 3D model, the centre of mass and the collision check use Unitree's G1 with **Inspire RH56DFQ hands**
 (`g1_29dof_rev_1_0_with_inspire_hand_DFQ.urdf`, `config.URDF_PATH`). `MOTION_STUDIO_HANDS=0 python studio/editor.py`
@@ -546,13 +549,15 @@ a run). `tools/run_report.py` turns them into tracking error and lag, STOP and W
 | viser, yourdfpy, trimesh | [nerfstudio-project/viser](https://github.com/nerfstudio-project/viser), [clemense/yourdfpy](https://github.com/clemense/yourdfpy), [mikedh/trimesh](https://github.com/mikedh/trimesh) | Apache-2.0, MIT, MIT | the editor's 3D view, URDF and mesh loading |
 | FastAPI, uvicorn, websockets | fastapi, encode/uvicorn, python-websockets | MIT, BSD-3-Clause, BSD-3-Clause | the G1 agent and the editor's link to it |
 | pyserial, NumPy | pyserial, numpy | BSD-3-Clause | hand serial port; arrays everywhere |
+| Water bottle and chips models | [NVIDIA SimReady Assets](https://huggingface.co/datasets/nvidia/simready-assets) `food_beverage_bottledWater_b01`, `food_processed_chips_a01`, © NVIDIA Corporation | [CC BY 4.0](https://creativecommons.org/licenses/by/4.0/) | `studio/objects/*.glb`, converted to glTF by `tools/convert_simready.py` (`studio/objects/README.md`); 3D view only |
 
 Files copied into this repo keep their upstream content and license; installed packages are not
 redistributed here.
 
 ## License
-MIT (`LICENSE`). The robot model in `model/` keeps its own license (BSD-3-Clause, `model/LICENSE`);
-`third_party/inspire_hand` comes from the author's humanoid-g1 and is MIT as well.
+MIT (`LICENSE`). The robot model in `model/` keeps its own license (BSD-3-Clause, `model/LICENSE`), the target
+models in `studio/objects/` theirs (CC BY 4.0, NVIDIA; `studio/objects/README.md`); `third_party/inspire_hand` comes
+from the author's humanoid-g1 and is MIT as well.
 
 ## Troubleshooting
 | Symptom | Fix |
