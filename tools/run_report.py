@@ -23,6 +23,7 @@ import csv
 import glob
 import json
 import os
+import re
 import sys
 
 import numpy as np
@@ -33,6 +34,8 @@ from g1 import run_log as rl  # noqa: E402
 
 MAX_LAG_S = 0.5
 MIN_TRAVEL_RAD = 0.2           # a joint must travel this much within a run to count for the lag
+GRASP_HOLD_SKIP_S = 0.3        # s skipped at the start of the grasp step (the arm settles from the approach)
+MIN_LAG_SPEED = 0.087          # rad/s (~5 deg/s): slower commands give no measurable lag ("too slow to measure")
 STEP = rl.PHASES.index("step")
 RELEASE = rl.PHASES.index("release")
 JOINTS = [f"{s[0].upper()} {j}" for s in config.SIDES for j in config.ARM_JOINT_SUFFIXES]
@@ -62,8 +65,8 @@ def tracking(run) -> dict:
     cmd, meas = run["cmd"][sel].astype(float), run["meas"][sel].astype(float)
     hz = run["meta"]["hz"]
     err = meas - cmd
-    moving = (cmd.max(0) - cmd.min(0)) >= MIN_TRAVEL_RAD
     vc = np.gradient(cmd, axis=0) * hz
+    moving = ((cmd.max(0) - cmd.min(0)) >= MIN_TRAVEL_RAD) & (np.abs(vc).max(0) >= MIN_LAG_SPEED)
     vm = _smooth(np.gradient(meas, axis=0) * hz, max(1, int(0.02 * hz)))   # rt/lowstate steps: 20 ms smoothing
     lag_ticks = 0
     if moving.any():
@@ -84,7 +87,8 @@ def tracking(run) -> dict:
         "seconds": round(sel.sum() / hz, 2),
         "rms_deg": rms(err),
         "max_deg": round(float(deg(np.max(np.abs(err)))), 3),
-        "lag_ms": round(1000.0 * lag_ticks / hz, 1),
+        "lag_ms": round(1000.0 * lag_ticks / hz, 1) if moving.any() else None,
+        "lag_note": None if moving.any() else "too slow to measure",
         "lag_at_limit": bool(moving.any() and lag_ticks == int(MAX_LAG_S * hz)),
         "steady_offset_deg": round(float(deg(np.mean(np.abs(err[still])))), 3) if still.any() else None,
         "steady_offset_max_deg": round(float(deg(np.max(np.abs(err[still])))), 3) if still.any() else None,
@@ -145,7 +149,7 @@ def grasp_moment(run, seq):
         for s in sides:
             if st.get("hand_end", {}).get(s, 1.0) < st.get("hand_start", {}).get(s, 1.0) - 0.05 and k in starts:
                 return starts[k], s
-    named = [k for k, st in enumerate(steps) if any(w in st["name"].lower() for w in ("approach", "grasp"))]
+    named = [k for k, st in enumerate(steps) if re.search(r"(?<!pre-)\b(approach|grasp)\b", st["name"].lower())]
     if named and named[-1] in starts:
         k = named[-1]
         later = [t for t, n, _ in run["events"] if t > starts[k] and n in ("step", "hold", "move_back", "release_start")]
@@ -155,30 +159,44 @@ def grasp_moment(run, seq):
 
 
 def palm_at_grasp(run):
-    """Palm centre (pelvis frame, m) from the measured and the commanded joints at the grasp moment, against the
-    target the sequence was planned for (scene.target). Meaningful for a Plan pick made with the object's
-    measured position (docs/robot_session.md). None without a target or a grasp moment."""
+    """Pick accuracy: the palm centre (pelvis frame) from the measured joints against the planned palm (the commanded
+    joints), averaged while the hand closes (the step that closes it, arm holding still; GRASP_HOLD_SKIP_S skipped at
+    its start), with the x / y / z parts (z < 0: the palm is lower than planned, e.g. sag). Also the planned palm
+    against the target's centre (scene.target; one radius for a surface grasp). None without a grasp moment."""
     try:
         seq = json.loads(run["meta"].get("sequence") or "{}")
-        target = np.array(seq["scene"]["target"]["position"], dtype=float)
     except Exception:
         return None
     g = grasp_moment(run, seq)
     if g is None:
         return None
     t, arm = g
-    i = int(np.searchsorted(run["t"], t)) - 1
-    if i < 0 or not np.all(np.isfinite(run["meas"][i])):
-        return None
+    later = [e[0] for e in run["events"] if e[0] > t + 1e-6 and e[1] in ("step", "hold", "move_back", "release_start")]
+    t_end = min(later) if later else run["t"][-1]
+    sel = (run["t"] >= t + GRASP_HOLD_SKIP_S) & (run["t"] <= t_end) & np.all(np.isfinite(run["meas"]), axis=1)
+    if sel.sum() < 2:
+        i = int(np.searchsorted(run["t"], t)) - 1
+        if i < 0 or not np.all(np.isfinite(run["meas"][i])):
+            return None
+        sel = np.zeros(len(run["t"]), bool)
+        sel[i] = True
     from core import g1_core as gc
     kin = gc.ArmKinematics(arm)
     sl = slice(0, 7) if arm == "left" else slice(7, 14)
-    p, pc = kin.fk(run["meas"][i, sl]).translation, kin.fk(run["cmd"][i, sl]).translation
+    idx = np.flatnonzero(sel)[:: max(1, int(sel.sum() // 50))]
+    p = np.mean([kin.fk(run["meas"][i, sl]).translation for i in idx], axis=0)
+    pc = np.mean([kin.fk(run["cmd"][i, sl]).translation for i in idx], axis=0)
     cm = lambda a, b: round(float(100 * np.linalg.norm(a - b)), 2)
-    return {"arm": arm, "t": round(float(t - run["meta"]["t0"]), 3), "target_m": [round(float(v), 4) for v in target],
-            "palm_measured_m": [round(float(v), 4) for v in p], "palm_commanded_m": [round(float(v), 4) for v in pc],
-            "measured_vs_target_cm": cm(p, target), "commanded_vs_target_cm": cm(pc, target),
-            "measured_vs_commanded_cm": cm(p, pc)}
+    out = {"arm": arm, "t": round(float(t - run["meta"]["t0"]), 3),
+           "palm_measured_m": [round(float(v), 4) for v in p], "palm_commanded_m": [round(float(v), 4) for v in pc],
+           "palm_vs_plan_cm": cm(p, pc), "palm_vs_plan_xyz_cm": [round(float(v), 2) for v in 100 * (p - pc)]}
+    try:
+        target = np.array(seq["scene"]["target"]["position"], dtype=float)
+        out.update(target_m=[round(float(v), 4) for v in target], plan_vs_target_cm=cm(pc, target),
+                   measured_vs_target_cm=cm(p, target))
+    except Exception:
+        pass
+    return out
 
 
 def plot_tracking(run, name, out_dir):
@@ -283,12 +301,13 @@ def main(argv=None):
     for p in picks:
         run = runs.get((p.get("run_file") or "").replace(".npz", ""))
         if run and run["pick"]:
-            p["measured_vs_target_cm"] = run["pick"]["measured_vs_target_cm"]
+            p["palm_vs_plan_cm"] = run["pick"]["palm_vs_plan_cm"]
     rep["picks"] = {"trials": len(picks),
                     "grasped": sum((p.get("grasped") or "").strip().lower() in ("y", "yes", "1", "true") for p in picks),
                     "hand_offset_cm": summary([num(p.get("palm_offset_cm")) for p in picks]),
-                    "fk_measured_vs_target_cm": summary([p.get("measured_vs_target_cm") for p in picks])
-                    or summary([r["pick"]["measured_vs_target_cm"] for r in runs.values() if r["pick"]])}
+                    "palm_vs_plan_cm": summary([p.get("palm_vs_plan_cm") for p in picks])
+                    or summary([r["pick"]["palm_vs_plan_cm"] for r in runs.values() if r["pick"]]),
+                    "palm_vs_plan_z_cm": summary([r["pick"]["palm_vs_plan_xyz_cm"][2] for r in runs.values() if r["pick"]])}
     study = read_csv(a.study)
     rep["user_study"] = {m: {"time_s": summary([num(r.get("time_s")) for r in study if r.get("method") == m]),
                              "done": sum((r.get("success") or "").strip().lower() in ("y", "yes", "1", "true")
@@ -315,7 +334,8 @@ def main(argv=None):
     pk = rep["picks"]
     lines += ["## Picks", "", f"- trials: {pk['trials']}, grasped: {pk['grasped']}",
               f"- hand-measured palm offset (cm): {pk['hand_offset_cm']}",
-              f"- palm from measured joints vs planned target (cm): {pk['fk_measured_vs_target_cm']}", ""]
+              f"- real palm vs planned palm while the hand closes (cm): {pk['palm_vs_plan_cm']}",
+              f"- of which height, real - planned (cm; < 0 = lower, sag): {pk['palm_vs_plan_z_cm']}", ""]
     if rep["user_study"]:
         lines += ["## User study", ""] + [f"- {m}: {v}" for m, v in rep["user_study"].items()] + [""]
     lines += ["## Runs", "", "| run | sequence | speed | code | stop | RMS (deg) | lag (ms) | log |", "|---|---|---|---|---|---|---|---|"]
@@ -323,7 +343,7 @@ def main(argv=None):
         tr = r["tracking"]
         log_state = r["log_error"] or (f"{r['dropped']} ticks dropped" if r["dropped"] else "ok")
         lines.append(f"| {n} | {r['sequence']} | {r['speed']} | {r['exit_code']} | {r['stop'].get('kind', '-')} | "
-                     f"{tr.get('rms_deg', '-')} | {tr.get('lag_ms', '-')} | {log_state} |")
+                     f"{tr.get('rms_deg', '-')} | {tr.get('lag_ms') if tr.get('lag_ms') is not None else tr.get('lag_note') or '-'} | {log_state} |")
     with open(os.path.join(out_dir, "report.md"), "w") as f:
         f.write("\n".join(lines) + "\n")
     print("\n".join(lines))

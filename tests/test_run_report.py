@@ -147,9 +147,27 @@ def test_picks_and_study(report):
     rep, out = report
     assert rep["picks"]["trials"] == 2 and rep["picks"]["grasped"] == 1
     assert rep["picks"]["hand_offset_cm"]["mean"] == 2.0
-    assert rep["picks"]["fk_measured_vs_target_cm"]["n"] == 2
-    assert rep["picks"]["fk_measured_vs_target_cm"]["max"] < 1.0          # the palm reached the planned target
+    assert rep["picks"]["palm_vs_plan_cm"]["n"] == 2
+    assert rep["picks"]["palm_vs_plan_cm"]["max"] < 1.0                   # the palm held where it was planned
     first = next(iter(rep["runs"].values()))["pick"]
-    assert first["commanded_vs_target_cm"] < 0.01 and first["arm"] == "right"
+    assert first["plan_vs_target_cm"] < 0.01 and first["arm"] == "right"
     assert rep["user_study"]["editor"]["time_s"]["n"] == 2 and rep["user_study"]["arrays"]["done"] == 1
     assert (out / "report.md").exists() and list(out.glob("tracking_*.png"))
+
+
+def test_a_joint_offset_moves_the_palm_off_the_plan(tmp_path):
+    """A robot whose joints all sit 0.05 rad off their command: the palm while the hand closes is off the plan."""
+    make_run(tmp_path, planned_pick(tmp_path), speed=0.25, sag=SAG)
+    run = run_report.rl.load(str(next(tmp_path.glob("run_*.npz"))))
+    p = run_report.palm_at_grasp(run)
+    assert p["palm_vs_plan_cm"] > 1.0
+    assert abs(p["palm_vs_plan_cm"] - sum(v * v for v in p["palm_vs_plan_xyz_cm"]) ** 0.5) < 0.02
+
+
+def test_a_slow_run_has_no_lag(tmp_path):
+    """retest_2_small moves one joint by 11 deg in 12 s at speed 0.25: too slow for a lag."""
+    make_run(tmp_path, os.path.join(config.ROOT, "sequences", "retest_2_small.json"), speed=0.25)
+    run = run_report.rl.load(str(next(tmp_path.glob("run_*.npz"))))
+    t = run_report.tracking(run)
+    assert t["lag_ms"] is None and t["lag_note"] == "too slow to measure"
+    assert t["steady_offset_deg"] is not None
