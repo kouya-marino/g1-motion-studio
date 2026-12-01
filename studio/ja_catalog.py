@@ -46,6 +46,14 @@ JA = {
     "Lift height (m)": "持ち上げる高さ (m)",
     "Lift after grasp": "つかんだ後に持ち上げる",
     "Off: the pick ends holding at the grasp": "オフ：つかんだ位置で保持して終わります",
+    "After the grasp": "つかんだ後",
+    "put it back": "元に戻す",
+    "hold": "持ったまま",
+    "put it back: put down, open, back out the way in (safe return, both hands); hold: keep holding (the return may be refused)":
+        "元に戻す：置いて手を開き、来た道を戻ります（両手とも安全に戻れます）。持ったまま：持ち続けます（戻りが拒否されることがあります）",
+    "Sag compensation (cm)": "たわみ補正 (cm)",
+    "Plan pick aims this much higher: the arms hang 5-6 cm below the command at a reach (chips default 5, else 0)":
+        "Plan pick をこの分だけ高く狙います：腕を伸ばすと指令より 5〜6 cm 下がります（ポテトチップスの既定は 5、ほかは 0）",
     "Pick with": "使う腕",
     "auto": "自動",
     "right": "右",

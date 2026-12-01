@@ -9,21 +9,26 @@ One session on the G1 gives every number of the paper's robot evaluation: (a) jo
 - On the G1: `./run_robot.sh log`. It says "run logs ON"; every play then writes `logs/runs/run_*.npz` and the agent
   writes `logs/runs/agent_events.jsonl`. Check with `./run_robot.sh status`.
 - Unitree remote in hand, 1 m clear around the arms, arm server stopped (Menu -> Modules), as for any play.
+- Laptop: Wi-Fi power saving off (`sudo iw dev wlo1 set power_save off`): its pauses can miss the 1 s heartbeat.
+- Editor, Robot tab -> Settings: **Use hands** on (off by default: the hands do not move without it).
+- Move the old logs aside on the G1 first (`mv logs/runs logs/runs_<date>`) so the report reads only this session.
 - Copy `docs/picks.csv` and `docs/user_study.csv` to fill in during the session.
 
 ## (a) Joint tracking, ~15 min, no objects
-Play each sequence twice at speed 0.25 and twice at 1.0 (Robot tab: Dry run, then Play):
-`example_pick.json` and `retest_2_small.json`. That is 8 runs. Let them finish; do not press STOP.
-(Check a file first with `python tools/check_sequence.py FILE`; `test_both_arm.json` fails today's checks.)
+Play `example_pick.json` three times at speed 0.25 and three times at 1.0 (Robot tab: Dry run, then Play): 6 runs.
+Let them finish; do not press STOP. (`retest_2_small.json` moves too slowly for a lag; `test_both_arm.json` fails
+the checks. Check a file first with `python tools/check_sequence.py FILE`.)
 
 ## (b) Pick accuracy, ~45 min
-Per trial (10 trials, e.g. 5 bottle + 5 chips, both sides):
+Per trial (10 trials, e.g. 3 bottle right, 3 bottle left, 2 chips right, 2 chips left), speed 0.5 (0.25 for the
+first trial of a new kind, STOP ready). Build tab: **After the grasp = put it back** (the object ends on the table;
+no handling between trials), Sag compensation: chips 5 cm, bottle 0 (the defaults).
 1. Put the object on the table. Measure with a tape: its centre **forward from the table's near edge** and
    **left (+) / right (-) of the robot's centre line**, and the table height. Write them in `picks.csv`.
 2. Editor, Build tab: Table on, the same height and *Near edge from waist*; Target = the object, at
    x = near edge + forward distance, y = the lateral offset. **Plan pick**, then Dry run and Play at speed 0.5.
-3. When the hand has stopped at the object (before it lifts), measure the distance from the palm centre to the
-   object's centre in cm: `palm_offset_cm`. After the lift: `grasped` = y / n.
+3. `grasped` = y / n: the object came up with the hand during the lift. (Optional: `palm_offset_cm`, the palm
+   centre to the object's surface while the hand closes; the run log gives the palm against the plan anyway.)
 4. `run_file`: the newest `logs/runs/run_*.npz` (`ls -t logs/runs | head -1` on the G1).
 
 ## (c) Stop timing, ~15 min

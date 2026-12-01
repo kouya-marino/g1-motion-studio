@@ -282,9 +282,9 @@ def test_plan_pick_can_be_cancelled_and_reports_progress(studio):
     assert len(studio.tl.blocks()) == blocks_before
 
 
-def test_chips_lie_flat_and_are_taken_from_above(studio):
+def test_chips_lie_flat_and_are_taken_from_the_top(studio):
     assert config.TARGET_SIZES["chips"] == (0.15, 0.22, 0.05)     # 15 deep x 22 across x 5 tall
-    assert config.PICK_APPROACH_ORDER["chips"][0] == "above"
+    assert config.PICK_APPROACH_ORDER["chips"][0] == "front"      # palm down, fingers forward (first roll)
     studio.set_target(studio.target.with_kind("chips"))
     studio.place_target_on_table()
     tg, t = studio.target, studio.scene.table
@@ -327,3 +327,66 @@ def test_grasp_radius_of_each_target(studio):
         assert studio.grasp_radius() == pytest.approx(studio.target.size[0] / 2)
     studio.set_target(scn.Target("chips"))
     assert studio.grasp_radius() == 0.0                                           # from above, at its top
+
+
+
+def _home_return(studio):
+    """The player's own check of the return to the start (the default home pose), with the run's scene."""
+    from g1 import player
+    seq = player.load_sequence(studio.save("pick_check"))
+    c = collision.CollisionChecker()
+    c.set_scene(scn.from_sequence(seq))
+    player.preflight(seq, c)
+    home = {s: np.array(config.HOME[s]) for s in config.SIDES}
+    return player.transition_problems(seq, home, c)
+
+
+@pytest.mark.parametrize("arm", ["right", "left"])
+def test_put_back_returns_the_way_in_with_the_hand_open(studio, arm):
+    """Put it back: lower, release, back out, back above the table; the hand ends open where the pick started, so the
+    return to the start is the pick's first move backwards (a closed hand passes the hip or the table edge)."""
+    tg = scn.Target("bottle")
+    if arm == "left":
+        tg = mirrored(tg)
+    studio.set_target(tg)
+    side, _, ids = studio.plan_pick(studio.grasp_point(), arm=arm, replace=True, grasp_radius=studio.grasp_radius(),
+                                    put_back=True)
+    got = names(studio, ids)
+    assert got[-4:] == ["put down", "release", "back out", "back above table"]
+    blocks = [studio.tl.find(i) for i in ids]
+    assert blocks[got.index("release")].hand_end == 1.0                   # opens
+    np.testing.assert_allclose(blocks[-1].end_q, blocks[0].end_q, atol=1e-9)   # back where it started over the table
+    assert _home_return(studio) == []
+
+
+def test_hold_keeps_the_old_pick(studio):
+    side, _, ids = studio.plan_pick(studio.grasp_point(), arm="right", replace=True, grasp_radius=studio.grasp_radius())
+    assert names(studio, ids)[-1] == "lift"
+
+
+@pytest.mark.parametrize("arm", ["right", "left"])
+def test_chips_palm_down_from_the_front(studio, arm):
+    """A lying chips bag: the palm faces down, the fingers point forward, aimed PICK_SAG_COMPENSATION_CM higher;
+    a 'turn hand' step keeps the wrist turn away from the table; put back returns clear."""
+    tg = scn.Target("chips")
+    if arm == "left":
+        tg = mirrored(tg)
+    studio.set_target(tg)
+    studio.place_target_on_table()
+    goal = studio.grasp_point() + [0.0, 0.0, config.PICK_SAG_COMPENSATION_CM["chips"] / 100]
+    side, how, ids = studio.plan_pick(goal, arm=arm, replace=True, put_back=True,
+                                      approaches=config.PICK_APPROACH_ORDER["chips"],
+                                      first_roll=config.PICK_FIRST_ROLL["chips"])
+    assert side == arm and how.startswith("front")
+    grasp = ids[names(studio, ids).index("grasp")]
+    pose = studio.point_pose(grasp)
+    assert pose.translation == pytest.approx(goal, abs=2e-3)
+    assert (pose.rotation @ np.array(config.PALM_NORMAL_TCP[arm]))[2] < -0.9      # palm down
+    assert pose.rotation[0, 0] > 0.9                                              # fingers forward
+    assert _home_return(studio) == []
+
+
+def test_first_roll_is_tried_first(studio):
+    v = studio.orientation_variants("right", "front", -90.0)
+    assert v[0][:2] == (0, -90.0)
+    assert len(v) == len(studio.orientation_variants("right", "front"))

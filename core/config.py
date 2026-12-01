@@ -112,7 +112,16 @@ PICK_TABLE_CLEARANCE = 0.05
 # 16 s – 6 min. The editor shows progress and has a Cancel button; this is only the safety limit.
 PICK_TIME_LIMIT_S = float(os.environ.get("MOTION_STUDIO_PICK_TIME_LIMIT_S", "180"))
 # Approach order per target (Plan pick tries them in this order): a lying chips bag is taken from above.
-PICK_APPROACH_ORDER = {"chips": ("above", "front", "side")}
+# Plan pick for a chips bag lying flat: from the front with the palm down and the fingers forward (as the arm
+# server's own chips approach), i.e. the hand rolled -90 deg (right) / +90 deg (left) about its pointing axis;
+# above and side after that.
+PICK_APPROACH_ORDER = {"chips": ("front", "above", "side")}
+PICK_FIRST_ROLL = {"chips": {"right": -90.0, "left": 90.0}}
+PICK_TURN_RAISE = 0.10                 # m, a pick whose joint pre-grasp would dip into the table: the hand turns
+                                       # this far above the "above table" spot first ("turn hand")
+# Sag compensation (Plan pick aims this much higher), per target kind, in cm. The arms hang 5-6 cm below their
+# command at a reach on the table (measured 2026-12-01); a palm-down chips grasp would press the hand on the table.
+PICK_SAG_COMPENSATION_CM = {"chips": 5.0}
 
 # Relaxed rest posture for the IK null-space pull: the G1's arm-server idle pose
 # (humanoid-g1 upper_body/arm_positions.py IdlePosition), mirrored between arms. VERIFY in preview.

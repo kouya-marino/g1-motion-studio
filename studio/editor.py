@@ -365,7 +365,7 @@ class Studio:
         return out
 
     def _pick(self, base: tlm.Timeline, arm: str, obj_xyz, rotation: np.ndarray, approach: str,
-              approach_dist: float, lift: float) -> Tuple[tlm.Timeline, List[str]]:
+              approach_dist: float, lift: float, put_back: bool = False) -> Tuple[tlm.Timeline, List[str]]:
         """Built copy of `base` with the pick blocks appended to `arm`'s lane (nothing committed).
         With the table on and the hand below its top, an "above table" joint move comes first."""
         if approach not in APPROACH_DIRS:
@@ -377,18 +377,43 @@ class Studio:
         if not ok:
             raise StepError("pick: the pre-grasp pose is out of reach")
         if not self._needs_raise(arm, q_prev, obj):
-            return self._pick_from(base, arm, obj, rotation, q_pre, None, lift)
+            return self._pick_from(base, arm, obj, rotation, q_pre, None, lift, offset, put_back)
         last = StepError("pick: the hand cannot be raised above the table")
         for q_up in self._above_table(arm, q_prev, base):
             try:
-                return self._pick_from(base, arm, obj, rotation, q_pre, q_up, lift)
+                return self._pick_from(base, arm, obj, rotation, q_pre, q_up, lift, offset, put_back)
             except StepError as e:
                 last = e
         raise last
 
     def _pick_from(self, base: tlm.Timeline, arm: str, obj: np.ndarray, rotation: np.ndarray,
-                   q_pre: np.ndarray, q_up: Optional[np.ndarray], lift: float) -> Tuple[tlm.Timeline, List[str]]:
-        """The pick blocks (after an "above table" move to q_up unless None), built, nothing committed."""
+                   q_pre: np.ndarray, q_up: Optional[np.ndarray], lift: float, offset: Optional[np.ndarray] = None,
+                   put_back: bool = False) -> Tuple[tlm.Timeline, List[str]]:
+        """The pick blocks (after an "above table" move to q_up unless None), built, nothing committed.
+        The pre-grasp is a joint move, which is straight in the joints but not for the hand: it can dip, e.g. into
+        the table between "above table" (hand forward) and a palm-down grasp. On a collision a "turn hand" step is
+        tried (PICK_TURN_RAISE above the "above table" spot the hand turns to the grasp orientation, so the move to
+        the pre-grasp is short), then the pre-grasp along a straight line. The first error is reported."""
+        modes = ["joint"] + (["turn"] if q_up is not None else []) + (["line"] if offset is not None else [])
+        first = None
+        for mode in modes:
+            try:
+                return self._pick_blocks(base, arm, obj, rotation, q_pre, q_up, lift, mode, offset, put_back)
+            except StepError as e:
+                first = first or e
+                if "collision" not in str(first):
+                    raise first
+        raise first
+
+    def _pick_blocks(self, base: tlm.Timeline, arm: str, obj: np.ndarray, rotation: np.ndarray,
+                     q_pre: np.ndarray, q_up: Optional[np.ndarray], lift: float, mode: str,
+                     offset: Optional[np.ndarray], put_back: bool) -> Tuple[tlm.Timeline, List[str]]:
+        q_turn = None
+        if mode == "turn":
+            up = self.arms[arm].fk(q_up).translation + [0.0, 0.0, config.PICK_TURN_RAISE]
+            q_turn, ok = self.solve_anywhere(arm, pin.SE3(rotation, up), q_up)
+            if not ok:
+                raise StepError("pick: the hand cannot turn above the table (out of reach)")
         t0 = base.lane_end(arm)
         # Near the edge of the workspace the default timing can exceed MAX_JOINT_SPEED: take more time
         # (1.5x, then 2x; rounded up onto the grid) before refusing. Only the timing changes.
@@ -404,7 +429,12 @@ class Studio:
                 return b
             if q_up is not None:
                 add("above table", "joint", _grid_up(1.5 * scale), 1.0, q_up)
-            add("pre-grasp", "joint", _grid_up(1.5 * scale), 1.0, q_pre)
+            if mode == "turn":
+                add("turn hand", "joint", _grid_up(1.5 * scale), 1.0, q_turn)
+            if mode == "line":
+                add("pre-grasp", "line", _grid_up(1.5 * scale), 1.0, q_pre, pin.SE3(rotation, obj + offset))
+            else:
+                add("pre-grasp", "joint", _grid_up(1.5 * scale), 1.0, q_pre)
             appr = add("approach", "line", _grid_up(2.0 * scale), 1.0, q_pre, pin.SE3(rotation, obj))
             try:
                 # grasp holds where the approach ends: build in two passes
@@ -413,6 +443,21 @@ class Studio:
                 if lift > 0:
                     add("lift", "line", _grid_up(1.0 * scale), 0.0, q_grasp,
                         pin.SE3(rotation, obj + [0.0, 0.0, lift]))
+                if put_back:
+                    # the way in, backwards with the object put down and the hand open: the return to the start
+                    # then starts where the pick started (open hand; the closed hand or the object would pass the
+                    # hip or the table's near edge)
+                    if lift > 0:
+                        add("put down", "line", _grid_up(1.0 * scale), 0.0, q_grasp, pin.SE3(rotation, obj))
+                    add("release", "joint", 1.0, 1.0, q_grasp)
+                    if offset is not None:
+                        add("back out", "line", _grid_up(2.0 * scale), 1.0, q_pre, pin.SE3(rotation, obj + offset))
+                    else:
+                        add("back out", "joint", _grid_up(2.0 * scale), 1.0, q_pre)
+                    if mode == "turn":
+                        add("turn back", "joint", _grid_up(1.5 * scale), 1.0, q_turn)
+                    if q_up is not None:
+                        add("back above table", "joint", _grid_up(1.5 * scale), 1.0, q_up)
                 built = tlm.build(new, self.arms, self.cc)
                 return built, [b.id for b in new.lanes[arm][len(base.lanes[arm]):]]
             except StepError as e:
@@ -421,13 +466,13 @@ class Studio:
         raise AssertionError("unreachable")
 
     def add_pick(self, arm: str, obj_xyz, rotation: np.ndarray, approach: str = "front",
-                 approach_dist: float = 0.10, lift: float = 0.08) -> List[str]:
+                 approach_dist: float = 0.10, lift: float = 0.08, put_back: bool = False) -> List[str]:
         """Pre-grasp (joint 1.5 s, hand opens), approach (line 2.0 s), grasp (1.0 s, hand closes),
         lift (line 1.0 s; left out when lift <= 0), back to back at the end of `arm`'s lane. Over the
         table (on, object above its top, hand below the clearance height) an "above table" joint move
-        (1.5 s) raises the hand first.
+        (1.5 s) raises the hand first. `put_back`: then put down, release, back out and back above the table.
         Hand orientation = `rotation`. All or nothing. Returns the new block ids."""
-        built, ids = self._pick(self.tl, arm, obj_xyz, rotation, approach, approach_dist, lift)
+        built, ids = self._pick(self.tl, arm, obj_xyz, rotation, approach, approach_dist, lift, put_back)
         self._push(built)
         return ids
 
@@ -444,16 +489,19 @@ class Studio:
     ROLLS_DEG = (0, 30, -30, 60, -60, 90, -90)      # hand roll about its own pointing axis
     FRONT_TILTS_DEG = (0, 20, 40)                    # front approach: hand tilted down
 
-    def orientation_variants(self, side: str, approach: str):
+    def orientation_variants(self, side: str, approach: str, first_roll: Optional[float] = None):
         """Hand orientations for an approach, most natural first: the base orientation, then rolled
         about the pointing axis and (front) tilted down. The pointing direction is what matters for a
-        grasp; a 7-DoF arm often reaches a spot only with some roll or tilt."""
+        grasp; a 7-DoF arm often reaches a spot only with some roll or tilt. `first_roll` (deg) is tried
+        first at every tilt, e.g. the palm down for a bag lying on the table (config.PICK_FIRST_ROLL)."""
         base = self.hand_rotation(side, approach)
         tilts = self.FRONT_TILTS_DEG if approach == "front" else (0,)
+        rolls = self.ROLLS_DEG if first_roll is None else \
+            (first_roll,) + tuple(r for r in self.ROLLS_DEG if r != first_roll)
         out = []
         for tilt in tilts:
             tilted = pin.utils.rotate("y", np.radians(tilt)) @ base       # world y: tip goes down
-            for roll in self.ROLLS_DEG:
+            for roll in rolls:
                 out.append((tilt, roll, tilted @ pin.utils.rotate("x", np.radians(roll))))
         return out
 
@@ -490,7 +538,8 @@ class Studio:
 
     def plan_pick(self, obj_xyz, approach_dist: float = 0.10, lift: float = 0.08,
                   replace: bool = False, arm: str = "auto", approaches=None,
-                  progress=None, cancel=None, grasp_radius: float = 0.0) -> Tuple[str, str, List[str]]:
+                  progress=None, cancel=None, grasp_radius: float = 0.0, put_back: bool = False,
+                  first_roll: Optional[Dict[str, float]] = None) -> Tuple[str, str, List[str]]:
         """Pick the object at obj_xyz automatically: the arm on the object's side first, then the
         other; approaches front, above, side; for each, hand orientations from orientation_variants().
         The first candidate that is reachable, collision-free and within the speed limit wins; its
@@ -501,7 +550,9 @@ class Studio:
         up after config.PICK_TIME_LIMIT_S seconds with the reasons found so far.
         `grasp_radius` > 0 (a bottle's or ball's radius, grasp_radius()): obj_xyz is the object's centre and the
         palm centre goes to its surface, `grasp_radius` from the centre along the way the palm faces in that
-        candidate's hand orientation (config.PALM_NORMAL_TCP): the right hand takes a bottle at its right side."""
+        candidate's hand orientation (config.PALM_NORMAL_TCP): the right hand takes a bottle at its right side.
+        `put_back`: after the lift the object is put down, released, and the hand backs out the way it came
+        (add_pick). `first_roll` {side: deg}: the hand roll tried first (config.PICK_FIRST_ROLL)."""
         obj = np.asarray(obj_xyz, dtype=float)
         deadline = time.monotonic() + config.PICK_TIME_LIMIT_S
         sides = ["right", "left"] if obj[1] <= 0 else ["left", "right"]
@@ -511,7 +562,7 @@ class Studio:
         reasons = {}
         order = tuple(approaches or APPROACH_DIRS)
         plan = [(side, approach, v) for side in sides for approach in order
-                for v in self.orientation_variants(side, approach)]
+                for v in self.orientation_variants(side, approach, (first_roll or {}).get(side))]
         for i, (side, approach, (tilt, roll, rot)) in enumerate(plan, 1):
             if cancel is not None and cancel.is_set():
                 raise StepError("Plan pick cancelled")
@@ -527,7 +578,7 @@ class Studio:
                 reasons.setdefault("out of reach", f"{side}/{approach}")
                 continue
             try:
-                built, ids = self._pick(base, side, goal, rot, approach, approach_dist, lift)
+                built, ids = self._pick(base, side, goal, rot, approach, approach_dist, lift, put_back)
             except StepError as e:
                 reasons.setdefault(str(e).split(":")[0], str(e))
                 continue
@@ -923,6 +974,13 @@ class EditorApp:
             self.pick_dist = g.add_number("Approach distance (m)", 0.10, min=0.02, max=0.3, step=0.01)
             self.pick_lift = g.add_number("Lift height (m)", 0.08, min=0.0, max=0.3, step=0.01)
             self.do_lift = g.add_checkbox("Lift after grasp", True, hint="Off: the pick ends holding at the grasp")
+            self.after_grasp = g.add_dropdown("After the grasp", list(self.AFTER_GRASP), initial_value="put it back",
+                                              hint="put it back: put down, open, back out the way in (safe return, "
+                                                   "both hands); hold: keep holding (the return may be refused)")
+            self.sag_cm = g.add_number("Sag compensation (cm)", config.PICK_SAG_COMPENSATION_CM.get(tg.kind, 0.0),
+                                       min=0.0, max=10.0, step=0.5,
+                                       hint="Plan pick aims this much higher: the arms hang 5-6 cm below the "
+                                            "command at a reach (chips default 5, else 0)")
             self.pick_arm = g.add_dropdown("Pick with", ["auto", "right", "left"],
                                            hint="auto: the arm on the target's side first")
             self.replace_seq = g.add_checkbox("Replace sequence", True, hint="Off: add the pick at the end of the arm's lane")
@@ -1883,6 +1941,7 @@ class EditorApp:
             if what == "type":
                 kind = {v: k for k, v in config.TARGET_LABELS.items()}[self.target_type.value]
                 new = tg.with_kind(kind)
+                self.sag_cm.value = config.PICK_SAG_COMPENSATION_CM.get(kind, 0.0)
             else:
                 size = (float(self.target_d.value) / 100, float(self.target_w.value) / 100,
                         float(self.target_h.value) / 100)
@@ -1972,9 +2031,13 @@ class EditorApp:
         finally:
             self._syncing = False
 
+    AFTER_GRASP = ("put it back", "hold")
+
     def _on_plan(self):
         tg = self.studio.target
-        obj = self.studio.grasp_point()
+        sag = float(self.sag_cm.value) / 100
+        obj = self.studio.grasp_point() + [0.0, 0.0, sag]
+        put_back = self.after_grasp.value == "put it back"
         self._say("planning ...")
         self._plan_cancel.clear()
         self.plan_btn.disabled, self.plan_cancel_btn.disabled = True, False
@@ -1984,7 +2047,8 @@ class EditorApp:
                 arm=self.pick_arm.value, approaches=config.PICK_APPROACH_ORDER.get(tg.kind),
                 progress=lambda i, n, what: self._say(f"planning: trying {what} ({i} of {n}) — "
                                                       "Cancel planning stops it"),
-                cancel=self._plan_cancel, grasp_radius=self.studio.grasp_radius())
+                cancel=self._plan_cancel, grasp_radius=self.studio.grasp_radius(), put_back=put_back,
+                first_roll=config.PICK_FIRST_ROLL.get(tg.kind))
         finally:
             self.plan_btn.disabled, self.plan_cancel_btn.disabled = False, True
         self.sel = ids[0]
@@ -1996,8 +2060,9 @@ class EditorApp:
         if grasp is not None and self.studio.grasp_radius() > 0:
             p = self.studio.point_pose(grasp).translation
             at = f", palm on its surface ({p[0]:.2f}, {p[1]:.2f}, {p[2]:.2f})"
+        extra = (f", aimed {sag * 100:.1f} cm higher (sag)" if sag > 0 else "") + (", then put back" if put_back else "")
         self._say(f"planned: {side} arm from the {approach}{over}, {tg.label.lower()} centre ({obj[0]:.2f}, "
-                  f"{obj[1]:.2f}, {obj[2]:.2f}){at}; Play preview to check")
+                  f"{obj[1]:.2f}, {obj[2] - sag:.2f}){at}{extra}; Play preview to check")
 
     def _on_pick(self):
         rot = gc.se3_from(self.gizmo.position, self.gizmo.wxyz).rotation
