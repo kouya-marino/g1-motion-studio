@@ -321,6 +321,14 @@ stand-ins for pinocchio / pink / serial never touch the editor.
 matplotlib. Without them the tab shows *Not available* and says what is missing; the editor, whole body, checks
 and Robot tab work the same.
 
+## Status notifications
+Every status line is also shown as a coloured notification at the top left of the 3D view
+(`studio/status_banner.py`): **red** for a refusal or error (collision, out of reach, too fast, dry run refused,
+run aborted; it stays until the next message), **orange** for a warning (late, cancelled; 8 s), **green** for
+success (planned, dry run OK, run finished, added, loaded, saved; 4 s). Progress lines (planning ..., playing on
+the robot) show nothing. `MOTION_STUDIO_BANNER=0` turns them off. **Move hand to xyz** now also says when the new
+pose collides ("moved, but collision: ...").
+
 ## Language (EN | JP)
 The **EN | JP** switch at the top of the panel changes every label, hint, tab, option and fixed text at once
 (`studio/i18n.py`, Japanese in `studio/ja_catalog.py`, keyed by the English text). The code keeps working with

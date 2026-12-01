@@ -38,6 +38,7 @@ from studio import motor_temps as mt
 from core import scene as scn
 from core import sequence as sq
 from studio import timeline as tlm
+from studio import status_banner
 from studio import wholebody as wbm
 from studio import i18n
 from studio.slide_grasp_tab import SlideGraspPanel
@@ -758,6 +759,8 @@ class EditorApp:
         self.server = viser.ViserServer(host=host, port=port, label="G1 Motion Studio")
         # EN | JP: every label, hint, option and text made through server.gui from here on follows the switch
         self.lang = i18n.Language(self.server, os.environ.get("MOTION_STUDIO_LANG", "en"))
+        # every status line also as a coloured notification (red / orange / green); MOTION_STUDIO_BANNER=0: off
+        self.banner = status_banner.Banner(self.server, os.environ.get("MOTION_STUDIO_BANNER", "1") != "0")
         # origin = pelvis, with axes; the floor grid and a height dimension at config.PELVIS_HEIGHT
         self.server.scene.add_frame("/origin", axes_length=0.1, axes_radius=0.004, origin_radius=0.012)
         self.server.scene.add_label("/origin/label", "origin (0,0,0) = pelvis", position=(0.0, 0.06, 0.03),
@@ -1451,6 +1454,10 @@ class EditorApp:
     def _say(self, msg: str):
         self.status_text = msg
         self.status.content = i18n.Text(f"**Status:** {msg}", f"**状態：** {i18n.ja_of(msg)}")
+        banner = getattr(self, "banner", None)
+        if banner is not None:
+            ja = getattr(self.lang, "lang", "en") == "ja"
+            banner.show(msg, i18n.ja_of(msg) if ja else msg, ja=ja)
 
     def _on_language(self, lang: str) -> None:
         """EN | JP: the panel switches at once (labels, hints, options, texts); generated texts are redrawn."""
@@ -1771,8 +1778,8 @@ class EditorApp:
                 return
             self.q[self.side] = q
             self._refresh(move_gizmo=True)
-            if not self.studio.cc.check(self.q, hands=self.hands):
-                self._say("moved")
+            hit = self.studio.cc.check(self.q, hands=self.hands)
+            self._say(f"moved, but collision: {hit}" if hit else "moved")
 
     def _on_add(self):
         arm = self.step_arms.value
