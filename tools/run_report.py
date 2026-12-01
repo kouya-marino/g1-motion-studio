@@ -6,9 +6,10 @@ stop events, plus the hand-filled pick and user-study sheets (docs/robot_session
 LOG_DIR holds run_*.npz and agent_events.jsonl, copied from the robot's logs/runs/. Writes OUT_DIR/report.md,
 OUT_DIR/report.json and OUT_DIR/tracking_<run>.png (default OUT_DIR: LOG_DIR/report).
 
-Tracking (a): ticks of the played steps at full weight; error = measured - commanded per arm joint. The lag is the
-shift (0..MAX_LAG_S) of the measured signal that best matches the command; the RMS error is given without and with
-that shift. Joints that hardly move in a run are left out of the lag.
+Tracking (a): ticks of the played steps at full weight; error = measured - commanded per arm joint. Reported: the
+lag (the shift of the measured joint velocity that best matches the commanded one, 0..MAX_LAG_S, so a constant
+offset does not bias it), the steady offset while a pose is held (e.g. gravity sag), and the error while moving
+with and without the lag. Joints that hardly move in a run are left out of the lag.
 Stop timing (c), all on the robot's clock:
   STOP:    /stop arrives at the agent -> SIGINT in the player -> release starts -> weight 0
   Wi-Fi:   last heartbeat received -> watchdog fires (no heartbeat for AGENT_HEARTBEAT_TIMEOUT_S) -> SIGINT
@@ -30,7 +31,7 @@ sys.path.insert(0, os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
 from core import config  # noqa: E402
 from g1 import run_log as rl  # noqa: E402
 
-MAX_LAG_S = 0.2
+MAX_LAG_S = 0.5
 MIN_TRAVEL_RAD = 0.2           # a joint must travel this much within a run to count for the lag
 STEP = rl.PHASES.index("step")
 RELEASE = rl.PHASES.index("release")
@@ -41,7 +42,20 @@ def wall(run, t):
     return t - run["meta"]["t0"] + run["meta"]["wall0"]
 
 
+def _smooth(x, n):
+    """Moving average over n ticks along axis 0 (same length)."""
+    if n <= 1:
+        return x
+    k = np.ones(n) / n
+    return np.stack([np.convolve(x[:, j], k, mode="same") for j in range(x.shape[1])], axis=1)
+
+
 def tracking(run) -> dict:
+    """Error = measured - commanded over the played steps at full weight, split into
+    - lag: the shift of the measured VELOCITY that best matches the commanded velocity (moving joints only; a
+      constant offset such as gravity sag does not affect it),
+    - steady offset: |error| while the command is still (the arm holds a pose),
+    - error while moving, without and with the lag removed."""
     sel = (run["phase"] == STEP) & (run["weight"] >= 0.999) & np.all(np.isfinite(run["meas"]), axis=1)
     if sel.sum() < 10:
         return {}
@@ -49,23 +63,38 @@ def tracking(run) -> dict:
     hz = run["meta"]["hz"]
     err = meas - cmd
     moving = (cmd.max(0) - cmd.min(0)) >= MIN_TRAVEL_RAD
-    lag_ticks, best = 0, None
+    vc = np.gradient(cmd, axis=0) * hz
+    vm = _smooth(np.gradient(meas, axis=0) * hz, max(1, int(0.02 * hz)))   # rt/lowstate steps: 20 ms smoothing
+    lag_ticks = 0
     if moving.any():
+        best = None
         for k in range(0, int(MAX_LAG_S * hz) + 1):
-            e = meas[k:, moving] - cmd[: len(cmd) - k, moving]
-            r = float(np.sqrt(np.mean(e ** 2)))
+            e = vm[k:, moving] - vc[: len(vc) - k, moving]
+            r = float(np.mean(e ** 2))
             if best is None or r < best:
                 lag_ticks, best = k, r
+    speed = np.abs(vc)
+    still = speed.max(1) < np.radians(0.5)                 # every joint commanded slower than 0.5 deg/s
+    in_motion = ~still
     e_lag = meas[lag_ticks:] - cmd[: len(cmd) - lag_ticks]
+    mot_lag = in_motion[: len(cmd) - lag_ticks]
     deg = np.degrees
+    rms = lambda e: round(float(deg(np.sqrt(np.mean(e ** 2)))), 3) if e.size else None
     return {
         "seconds": round(sel.sum() / hz, 2),
-        "rms_deg": round(float(deg(np.sqrt(np.mean(err ** 2)))), 3),
+        "rms_deg": rms(err),
         "max_deg": round(float(deg(np.max(np.abs(err)))), 3),
         "lag_ms": round(1000.0 * lag_ticks / hz, 1),
-        "rms_after_lag_deg": round(float(deg(np.sqrt(np.mean(e_lag ** 2)))), 3),
+        "lag_at_limit": bool(moving.any() and lag_ticks == int(MAX_LAG_S * hz)),
+        "steady_offset_deg": round(float(deg(np.mean(np.abs(err[still])))), 3) if still.any() else None,
+        "steady_offset_max_deg": round(float(deg(np.max(np.abs(err[still])))), 3) if still.any() else None,
+        "moving_rms_deg": rms(err[in_motion]),
+        "moving_rms_after_lag_deg": rms(e_lag[mot_lag]),
+        "rms_after_lag_deg": rms(e_lag),
         "per_joint_rms_deg": {JOINTS[j]: round(float(deg(np.sqrt(np.mean(err[:, j] ** 2)))), 3)
                               for j in range(err.shape[1])},
+        "per_joint_steady_offset_deg": ({JOINTS[j]: round(float(deg(np.mean(err[still, j]))), 3)
+                                         for j in range(err.shape[1])} if still.any() else {}),
         "moving_joints": [JOINTS[j] for j in np.flatnonzero(moving)],
     }
 
@@ -236,6 +265,9 @@ def main(argv=None):
     rep["tracking_by_speed"] = {s: {"runs": len(v), "rms_deg": summary([x["rms_deg"] for x in v]),
                                     "max_deg": summary([x["max_deg"] for x in v]),
                                     "lag_ms": summary([x["lag_ms"] for x in v]),
+                                    "steady_offset_deg": summary([x["steady_offset_deg"] for x in v]),
+                                    "moving_rms_deg": summary([x["moving_rms_deg"] for x in v]),
+                                    "moving_rms_after_lag_deg": summary([x["moving_rms_after_lag_deg"] for x in v]),
                                     "rms_after_lag_deg": summary([x["rms_after_lag_deg"] for x in v])}
                                 for s, v in sorted(by_speed.items())}
     stops = {}
@@ -266,11 +298,13 @@ def main(argv=None):
     with open(os.path.join(out_dir, "report.json"), "w") as f:
         json.dump(rep, f, indent=1)
     lines = [f"# Robot measurements ({len(runs)} runs from {a.log_dir})", ""]
-    lines += ["## Tracking (played steps, full weight)", "", "| speed | runs | RMS (deg) | max (deg) | lag (ms) | RMS after lag (deg) |",
-              "|---|---|---|---|---|---|"]
+    lines += ["## Tracking (played steps, full weight)", "",
+              "| speed | runs | RMS (deg) | max (deg) | lag (ms) | steady offset (deg) | moving RMS (deg) | moving RMS after lag (deg) |",
+              "|---|---|---|---|---|---|---|---|"]
     for s, v in rep["tracking_by_speed"].items():
         g = lambda k: f"{v[k]['median']}" if v[k] else "-"
-        lines.append(f"| {s} | {v['runs']} | {g('rms_deg')} | {g('max_deg')} | {g('lag_ms')} | {g('rms_after_lag_deg')} |")
+        lines.append(f"| {s} | {v['runs']} | {g('rms_deg')} | {g('max_deg')} | {g('lag_ms')} | {g('steady_offset_deg')} | "
+                     f"{g('moving_rms_deg')} | {g('moving_rms_after_lag_deg')} |")
     lines += ["", "(medians over runs)", "", "## Stop timing (robot clock; median [min-max] over trials)", ""]
     for k, v in rep["stop_timing"].items():
         lines.append(f"**{k}**")

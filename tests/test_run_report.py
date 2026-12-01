@@ -20,23 +20,27 @@ PICK = os.path.join(config.ROOT, "sequences", "bottle_right_approach.json")
 DELAY_TICKS = 10                                        # 40 ms at 250 Hz
 
 
-class LaggingIO(FakeIO):
-    """Measured = the command from DELAY_TICKS writes ago."""
+SAG = 0.05                                              # rad, a constant offset like gravity sag
 
-    def __init__(self, clock, q0):
+
+class LaggingIO(FakeIO):
+    """Measured = the command from DELAY_TICKS writes ago (+ `offset` on every joint)."""
+
+    def __init__(self, clock, q0, offset=0.0):
         super().__init__(clock, q0)
+        self.offset = offset
         self.hist = [{s: np.array(q0[s]) for s in config.SIDES}] * (DELAY_TICKS + 1)
 
     def write(self, q, weight):
         super().write(q, weight)
         self.hist.append({s: np.array(q[s]) for s in config.SIDES})
-        self.q = self.hist[-1 - DELAY_TICKS]
+        self.q = {s: self.hist[-1 - DELAY_TICKS][s] + self.offset for s in config.SIDES}
 
 
-def make_run(folder, path, speed=1.0, stop_at=None):
+def make_run(folder, path, speed=1.0, stop_at=None, sag=0.0):
     seq = sq.validate_sequence(path)
     clock = Clock()
-    io = LaggingIO(clock, _measured(seq, offset=0.0))
+    io = LaggingIO(clock, _measured(seq, offset=0.0), offset=sag)
     log = rl.RunLog(str(folder), now=clock.now)
     p = player.Player(io, now=clock.now, sleep=clock.sleep, log=lambda *_: None, speed=speed, run_log=log)
     if stop_at is not None:
@@ -117,7 +121,17 @@ def test_tracking_finds_the_delay(report):
     for speed in ("1.0", "0.25"):
         t = rep["tracking_by_speed"][speed]
         assert t["lag_ms"]["median"] == pytest.approx(1000 * DELAY_TICKS / config.CONTROL_HZ, abs=4.1)
-        assert t["rms_after_lag_deg"]["median"] < 0.05 < t["rms_deg"]["median"]
+        assert t["moving_rms_after_lag_deg"]["median"] < 0.05 < t["moving_rms_deg"]["median"]
+        assert t["steady_offset_deg"]["median"] < 0.05
+
+
+def test_a_steady_offset_does_not_look_like_lag(tmp_path):
+    """Gravity sag: measured = command 40 ms late + 0.05 rad. The lag stays 40 ms and the offset is reported."""
+    make_run(tmp_path, planned_pick(tmp_path), speed=0.25, sag=SAG)
+    run = run_report.rl.load(str(next(tmp_path.glob("run_*.npz"))))
+    t = run_report.tracking(run)
+    assert t["lag_ms"] == pytest.approx(1000 * DELAY_TICKS / config.CONTROL_HZ, abs=4.1) and not t["lag_at_limit"]
+    assert t["steady_offset_deg"] == pytest.approx(np.degrees(SAG), abs=0.05)
 
 
 def test_stop_and_wifi_timing(report):
