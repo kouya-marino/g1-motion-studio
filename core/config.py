@@ -55,6 +55,10 @@ STANDING_LEGS = {"left": [-0.352, -0.019, 0.018, 0.62, -0.312, 0.016],
 
 TCP_OFFSET = [0.12, 0.0, 0.0]          # m, wrist_yaw_link -> Inspire palm center. VERIFY (same with or without
                                        # the hand model: picks, exports and recorded sequences keep their positions)
+# The way each palm faces, in the TCP frame (x along the fingers): the fingers of the Inspire model curl toward
+# +y (right hand) / -y (left hand), i.e. toward the body's midline with the arm forward. Plan pick puts the palm
+# centre on the object's surface along this direction (one radius from a bottle's axis or a ball's centre).
+PALM_NORMAL_TCP = {"right": [0.0, 1.0, 0.0], "left": [0.0, -1.0, 0.0]}
 # Hand-less model only (MOTION_STUDIO_HANDS=0): the hand's collision capsule. With the hand model the hand's own
 # link shapes are checked instead. HAND_CAPSULE_RADIUS is also Plan pick's hand clearance over the table
 # (table_clear_z, the chips grasp height) in both models.

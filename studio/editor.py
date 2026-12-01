@@ -466,6 +466,12 @@ class Studio:
                 return True
         return False
 
+    def grasp_radius(self) -> float:
+        """How far the palm centre stays from grasp_point(): a standing bottle's radius or a ball's, so the
+        palm ends on its surface; 0 for chips (taken from above at the top of the bag)."""
+        tg = self.scene.target
+        return 0.0 if tg.kind == "chips" else float(tg.size[0]) / 2
+
     def grasp_point(self) -> np.ndarray:
         """Where Plan pick sends the hand for the current target: its centre, except a lying chips bag,
         which is taken from above at its top centre -- raised, when the table is on, to the lowest
@@ -482,7 +488,7 @@ class Studio:
 
     def plan_pick(self, obj_xyz, approach_dist: float = 0.10, lift: float = 0.08,
                   replace: bool = False, arm: str = "auto", approaches=None,
-                  progress=None, cancel=None) -> Tuple[str, str, List[str]]:
+                  progress=None, cancel=None, grasp_radius: float = 0.0) -> Tuple[str, str, List[str]]:
         """Pick the object at obj_xyz automatically: the arm on the object's side first, then the
         other; approaches front, above, side; for each, hand orientations from orientation_variants().
         The first candidate that is reachable, collision-free and within the speed limit wins; its
@@ -490,7 +496,10 @@ class Studio:
         Returns (arm, description, new block ids); nothing changes if none works.
         `approaches`: the order to try (default APPROACH_DIRS). `progress(i, n, label)` is called before
         each candidate; `cancel` (a threading.Event) stops the search between candidates. Safety: gives
-        up after config.PICK_TIME_LIMIT_S seconds with the reasons found so far."""
+        up after config.PICK_TIME_LIMIT_S seconds with the reasons found so far.
+        `grasp_radius` > 0 (a bottle's or ball's radius, grasp_radius()): obj_xyz is the object's centre and the
+        palm centre goes to its surface, `grasp_radius` from the centre along the way the palm faces in that
+        candidate's hand orientation (config.PALM_NORMAL_TCP): the right hand takes a bottle at its right side."""
         obj = np.asarray(obj_xyz, dtype=float)
         deadline = time.monotonic() + config.PICK_TIME_LIMIT_S
         sides = ["right", "left"] if obj[1] <= 0 else ["left", "right"]
@@ -507,15 +516,16 @@ class Studio:
             if progress is not None:
                 progress(i, len(plan), f"{side}/{approach}")
             offset = self._approach_offset(side, approach, approach_dist)
+            goal = obj - grasp_radius * (rot @ np.array(config.PALM_NORMAL_TCP[side], dtype=float))
             if time.monotonic() > deadline:
                 why = "; ".join(list(reasons.values())[:3]) or "no candidate finished"
                 raise StepError(f"no arm/approach can pick at ({obj[0]:.2f}, {obj[1]:.2f}, {obj[2]:.2f}) "
                                 f"(gave up after {config.PICK_TIME_LIMIT_S:.0f} s): {why}")
-            if not self._quick_reach(side, rot, obj, offset, base):
+            if not self._quick_reach(side, rot, goal, offset, base):
                 reasons.setdefault("out of reach", f"{side}/{approach}")
                 continue
             try:
-                built, ids = self._pick(base, side, obj, rot, approach, approach_dist, lift)
+                built, ids = self._pick(base, side, goal, rot, approach, approach_dist, lift)
             except StepError as e:
                 reasons.setdefault(str(e).split(":")[0], str(e))
                 continue
@@ -1963,15 +1973,20 @@ class EditorApp:
                 arm=self.pick_arm.value, approaches=config.PICK_APPROACH_ORDER.get(tg.kind),
                 progress=lambda i, n, what: self._say(f"planning: trying {what} ({i} of {n}) — "
                                                       "Cancel planning stops it"),
-                cancel=self._plan_cancel)
+                cancel=self._plan_cancel, grasp_radius=self.studio.grasp_radius())
         finally:
             self.plan_btn.disabled, self.plan_cancel_btn.disabled = False, True
         self.sel = ids[0]
         self.side = side
         self.arm_dd.value = side
         over = ", first raised above the table" if self.studio.tl.find(ids[0]).name == "above table" else ""
+        grasp = next((i for i in ids if self.studio.tl.find(i).name == "grasp"), None)
+        at = ""
+        if grasp is not None and self.studio.grasp_radius() > 0:
+            p = self.studio.point_pose(grasp).translation
+            at = f", palm on its surface ({p[0]:.2f}, {p[1]:.2f}, {p[2]:.2f})"
         self._say(f"planned: {side} arm from the {approach}{over}, {tg.label.lower()} centre ({obj[0]:.2f}, "
-                  f"{obj[1]:.2f}, {obj[2]:.2f}); Play preview to check")
+                  f"{obj[1]:.2f}, {obj[2]:.2f}){at}; Play preview to check")
 
     def _on_pick(self):
         rot = gc.se3_from(self.gizmo.position, self.gizmo.wxyz).rotation

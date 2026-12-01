@@ -299,3 +299,31 @@ def test_chips_lie_flat_and_are_taken_from_above(studio):
 def test_bottle_grasp_point_is_its_centre(studio):
     assert studio.target.kind == "bottle"
     assert studio.grasp_point() == pytest.approx(np.asarray(studio.target.center))
+
+
+@pytest.mark.parametrize("arm", ["right", "left"])
+def test_plan_pick_grasps_the_bottle_at_its_surface(studio, arm):
+    """A bottle is grasped at its surface, not its centre: the palm centre stops one radius from the axis,
+    on the side the palm faces from (right hand: the bottle's right side), so the fingers can close round it."""
+    tg = scn.Target("bottle")
+    if arm == "left":
+        tg = mirrored(tg)
+    studio.set_target(tg)
+    centre, r = studio.grasp_point(), studio.grasp_radius()
+    assert r == pytest.approx(tg.size[0] / 2)
+    side, _, ids = studio.plan_pick(centre, arm=arm, replace=True, grasp_radius=r)
+    grasp = ids[names(studio, ids).index("grasp")]
+    pose = studio.point_pose(grasp)
+    palm = pose.translation
+    assert np.linalg.norm((palm - centre)[:2]) == pytest.approx(r, abs=3e-3)      # on the surface
+    facing = pose.rotation @ np.array(config.PALM_NORMAL_TCP[arm])
+    assert facing @ (centre - palm) == pytest.approx(r, abs=3e-3)                 # the palm faces the axis
+    assert (palm[1] < centre[1]) == (arm == "right")                              # right hand: right side
+
+
+def test_grasp_radius_of_each_target(studio):
+    for kind in ("bottle", "ball"):
+        studio.set_target(scn.Target(kind))
+        assert studio.grasp_radius() == pytest.approx(studio.target.size[0] / 2)
+    studio.set_target(scn.Target("chips"))
+    assert studio.grasp_radius() == 0.0                                           # from above, at its top
