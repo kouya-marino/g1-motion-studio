@@ -435,15 +435,21 @@ class Studio:
                 add("above table", "joint", _grid_up(1.5 * scale), 1.0, q_up)
             if mode == "turn":
                 add("turn hand", "joint", _grid_up(1.5 * scale), 1.0, q_turn)
+            # thumb first: the thumb turns to opposed during the pre-grasp (fingers open, hand value
+            # INSPIRE_THUMB_FIRST), the grasp only bends; the release opens the fingers, the thumb stays opposed
+            # while backing out and turns back on the way up (or while backing out when nothing follows)
+            th = thumb_first
+            pre_h = float(config.INSPIRE_THUMB_FIRST) if th else 1.0
+            more = mode == "turn" or q_up is not None
             if mode == "line":
-                add("pre-grasp", "line", _grid_up(1.5 * scale), 1.0, q_pre, pin.SE3(rotation, obj + offset))
+                add("pre-grasp", "line", _grid_up(1.5 * scale), pre_h, q_pre, pin.SE3(rotation, obj + offset), thumb=th)
             else:
-                add("pre-grasp", "joint", _grid_up(1.5 * scale), 1.0, q_pre)
-            appr = add("approach", "line", _grid_up(2.0 * scale), 1.0, q_pre, pin.SE3(rotation, obj))
+                add("pre-grasp", "joint", _grid_up(1.5 * scale), pre_h, q_pre, thumb=th)
+            appr = add("approach", "line", _grid_up(2.0 * scale), pre_h, q_pre, pin.SE3(rotation, obj), thumb=th)
             try:
                 # grasp holds where the approach ends: build in two passes
                 q_grasp = tlm.build(new, self.arms, self.cc).find(appr.id).end_q
-                add("grasp", "joint", 1.0, 0.0, q_grasp, thumb=thumb_first)
+                add("grasp", "joint", 1.0, 0.0, q_grasp, thumb=th)
                 if lift > 0:
                     add("lift", "line", _grid_up(1.0 * scale), 0.0, q_grasp,
                         pin.SE3(rotation, obj + [0.0, 0.0, lift]))
@@ -453,15 +459,17 @@ class Studio:
                     # hip or the table's near edge)
                     if lift > 0:
                         add("put down", "line", _grid_up(1.0 * scale), 0.0, q_grasp, pin.SE3(rotation, obj))
-                    add("release", "joint", 1.0, 1.0, q_grasp, thumb=thumb_first)
+                    add("release", "joint", 1.0, pre_h, q_grasp, thumb=th)
+                    out_h = pre_h if more else 1.0
                     if offset is not None:
-                        add("back out", "line", _grid_up(2.0 * scale), 1.0, q_pre, pin.SE3(rotation, obj + offset))
+                        add("back out", "line", _grid_up(2.0 * scale), out_h, q_pre, pin.SE3(rotation, obj + offset),
+                            thumb=th)
                     else:
-                        add("back out", "joint", _grid_up(2.0 * scale), 1.0, q_pre)
+                        add("back out", "joint", _grid_up(2.0 * scale), out_h, q_pre, thumb=th)
                     if mode == "turn":
-                        add("turn back", "joint", _grid_up(1.5 * scale), 1.0, q_turn)
+                        add("turn back", "joint", _grid_up(1.5 * scale), 1.0, q_turn, thumb=th)
                     if q_up is not None:
-                        add("back above table", "joint", _grid_up(1.5 * scale), 1.0, q_up)
+                        add("back above table", "joint", _grid_up(1.5 * scale), 1.0, q_up, thumb=th)
                 built = tlm.build(new, self.arms, self.cc)
                 return built, [b.id for b in new.lanes[arm][len(base.lanes[arm]):]]
             except StepError as e:
@@ -952,6 +960,9 @@ class EditorApp:
                                        hint="Grey = standing normally (default arms); red = simulated (editor "
                                             "pose or the planned pose during a run); blue = the real robot "
                                             "(live view or run)")
+        self.show_labels = g.add_checkbox("Show step labels", True,
+                                          hint="The name, time and position next to each step's point in 3D "
+                                               "(the points and hand paths stay)")
         self.com_md = g.add_markdown("")
         tabs = g.add_tab_group()
 
@@ -1164,6 +1175,7 @@ class EditorApp:
         self.stop_btn.on_click(lambda _: self._on_stop())
         self.reset_grp.on_click(lambda ev: self._on_reset(ev.target.value, ev.client))
         self.show_com.on_update(lambda _: self._on_show_com())
+        self.show_labels.on_update(lambda _: self._redraw_blocks())
         for h in (self.speed, self.use_hands, self.ret, self.hold_end, self.iface):
             h.on_update(lambda _: self._invalidate_dry())
         self.hold_end.on_update(lambda _: setattr(self.ret, "disabled", bool(self.hold_end.value)))
@@ -1772,6 +1784,10 @@ class EditorApp:
         self.card_dur.value = round(float(b.duration), 3)
         self.card_hand.value = "open" if b.hand_end >= 0.5 else "closed"   # client None: ignored
 
+    def _redraw_blocks(self) -> None:
+        with self.lock:
+            self._draw_blocks()
+
     def _draw_blocks(self) -> None:
         """3D: each block's end point (red = right lane, blue = left; click = select and drag it) and the
         hand paths."""
@@ -1786,6 +1802,8 @@ class EditorApp:
                                       color=self.LANE_COLOR[b.side], position=p)
             marker.on_click(lambda _ev, bid=b.id: self._on_point_click(bid))
             self._seq_nodes.append(marker)
+            if getattr(self, "show_labels", None) is not None and not self.show_labels.value:
+                continue
             self._seq_nodes.append(sc.add_label(
                 f"/seq/{b.side}/l_{b.id}", f"{'▶ ' if sel else ''}{b.name} {b.side[0].upper()} "
                 f"{b.start + b.duration:.1f}s ({p[0]:.2f}, {p[1]:.2f}, {p[2]:.2f})",

@@ -56,3 +56,18 @@ def test_reset_puts_it_back(carry):
     carry.update({"right": palm(0.35, -0.23, 0.30)}, {"right": 0.0})
     carry.reset(pin.SE3(np.eye(3), np.array([0.35, -0.20, 0.16])))
     assert carry.side is None and carry.pose.translation[2] == pytest.approx(0.16)
+
+
+def test_thumb_first_values_follow_the_fingers(carry):
+    """A thumb-first hand (negative) holds once the fingers close, and lets go when the fingers open again even
+    though the thumb is still turned (-INSPIRE_THUMB_FIRST)."""
+    from core import config
+    p = palm(0.35, -0.23, 0.16)
+    carry.update({"right": p}, {"right": -1.0})
+    carry.update({"right": p}, {"right": -config.INSPIRE_THUMB_FIRST})     # thumb turned, fingers open
+    assert carry.side is None
+    carry.update({"right": p}, {"right": -0.0})
+    carry.update({"right": p}, {"right": -0.1})
+    assert carry.side == "right"
+    carry.update({"right": p}, {"right": -config.INSPIRE_THUMB_FIRST})     # fingers open, thumb still turned
+    assert carry.side is None

@@ -392,16 +392,29 @@ def test_first_roll_is_tried_first(studio):
     assert len(v) == len(studio.orientation_variants("right", "front"))
 
 
-def test_bottle_grasp_and_release_turn_the_thumb_first(studio):
-    """Plan pick with thumb_first: the grasp and the release blocks are thumb first; the compiled steps carry it,
-    the file keeps it, and the player sends negative (thumb-first) hand values during them."""
+def test_bottle_thumb_turns_at_the_pre_grasp(studio):
+    """Plan pick with thumb_first: the thumb turns to opposed during the pre-grasp and stays through the approach
+    (fingers open), the grasp only bends; the release opens the fingers to the same point, the thumb stays opposed
+    while backing out and turns back on the way up. The compiled steps carry it, the file keeps it, and the player
+    sends negative (thumb-first) hand values during them."""
     from g1 import player
+    from core import hands
     from core import sequence as sq
+    from studio import timeline as tlm
     side, _, ids = studio.plan_pick(studio.grasp_point(), arm="right", replace=True,
                                     grasp_radius=studio.grasp_radius(), put_back=True, thumb_first=True)
     blocks = {studio.tl.find(i).name: studio.tl.find(i) for i in ids}
-    assert blocks["grasp"].thumb_first and blocks["release"].thumb_first
-    assert not blocks["approach"].thumb_first and not blocks["lift"].thumb_first
+    split = config.INSPIRE_THUMB_FIRST
+    for name in ("pre-grasp", "approach", "grasp", "release", "back out", "back above table"):
+        assert blocks[name].thumb_first, name
+    assert not blocks["above table"].thumb_first and not blocks["lift"].thumb_first
+    assert [blocks[n].hand_end for n in ("above table", "pre-grasp", "approach", "grasp", "release", "back out",
+                                         "back above table")] == [1.0, split, split, 0.0, split, split, 1.0]
+    _, h = tlm.sample(studio.tl)
+    appr = blocks["approach"]
+    seen = [hands.angles_for(v) for v in h["right"][appr.i0:appr.i1 + 1]]
+    assert all(a[:5] == [config.INSPIRE_OPEN_VALUE] * 5 and a[5] == config.INSPIRE_THUMB_ROTATE_CLOSED for a in seen)
+    assert h["right"][-1] == 1.0 or hands.angles_for(h["right"][-1]) == hands.angles_for(1.0)   # ends open
     path = studio.save("thumb_check")
     seq = player.load_sequence(path)
     marked = [st for st in seq["steps"] if st.get("thumb_first")]
@@ -413,7 +426,7 @@ def test_bottle_grasp_and_release_turn_the_thumb_first(studio):
     with open(path) as f:
         d = json.load(f)
     lanes = d["timeline"]["lanes"]["right"]
-    assert [e.get("thumb_first", False) for e in lanes if e["name"] in ("grasp", "release")] == [True, True]
+    assert [e.get("thumb_first", False) for e in lanes if e["name"] in ("pre-grasp", "grasp", "release")] == [True] * 3
 
 
 def test_chips_grasp_closes_all_together(studio):

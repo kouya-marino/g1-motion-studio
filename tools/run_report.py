@@ -136,9 +136,15 @@ def stop_timing(run, agent_events) -> dict:
 
 
 def grasp_moment(run, seq):
-    """(time, arm) when the palm is at the grasp pose: the start of the first step that closes the hand of its arm
-    (hand values: 1 = open, 0 = closed), else the end of the last step named approach / grasp. None if neither."""
+    """(time, arm) when the palm is at the grasp pose: the start of the first step that closes the fingers of its arm
+    (hand values: 1 = open, 0 = closed; in a thumb-first step only the fingers count, not the thumb turning, e.g.
+    during the pre-grasp), else the end of the last step named approach / grasp. None if neither."""
+    from core.hands import fingers_open
     steps = seq.get("steps", [])
+
+    def fingers(st, key, s):
+        v = st.get(key, {}).get(s, 1.0)
+        return fingers_open(-v if s in st.get("thumb_first", []) else v)
     starts = {}
     for t, name, text in run["events"]:
         if name == "step":
@@ -147,7 +153,7 @@ def grasp_moment(run, seq):
         arm = st.get("arm") if st.get("arm") in config.SIDES else None
         sides = [arm] if arm else list(config.SIDES)
         for s in sides:
-            if st.get("hand_end", {}).get(s, 1.0) < st.get("hand_start", {}).get(s, 1.0) - 0.05 and k in starts:
+            if fingers(st, "hand_end", s) < fingers(st, "hand_start", s) - 0.05 and k in starts:
                 return starts[k], s
     named = [k for k, st in enumerate(steps) if re.search(r"(?<!pre-)\b(approach|grasp)\b", st["name"].lower())]
     if named and named[-1] in starts:

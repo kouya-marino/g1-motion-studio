@@ -1,6 +1,8 @@
 """hands.py with a fake driver: angle mapping, rate-limited background writes, no hardware."""
 import time
 
+import pytest
+
 from core import config
 from core import hands
 
@@ -99,3 +101,11 @@ def test_the_driver_keeps_the_thumb_first_sign():
         time.sleep(0.01)
     h.close()
     assert FakeHand.instances[0].writes[-1] == hands.angles_for(hands.thumb_first(0.5))
+
+
+def test_fingers_open_of_thumb_first_values():
+    from core import config
+    split = config.INSPIRE_THUMB_FIRST
+    assert hands.fingers_open(0.3) == pytest.approx(0.3)
+    assert hands.fingers_open(-1.0) == 1.0 and hands.fingers_open(-split) == 1.0
+    assert hands.fingers_open(-split / 2) == pytest.approx(0.5) and hands.fingers_open(-0.0) == 0.0

@@ -20,6 +20,9 @@ JA = {
     "blue = the real robot (live view or run)":
         "灰色＝ふつうに立った姿勢（腕は既定）、赤＝シミュレーション（編集中の姿勢、または実行中の計画の姿勢）、"
         "青＝実機（ライブ表示または実行中）",
+    "Show step labels": "ステップのラベルを表示",
+    "The name, time and position next to each step's point in 3D (the points and hand paths stay)":
+        "3D で各ステップの点の横に出る名前・時刻・位置（点と手の軌跡は残ります）",
     "_no table: not drawn, not checked_": "_テーブルなし：表示もチェックもしません_",
     "planning ...": "計画中 ...",
     "Language": "言語",

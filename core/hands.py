@@ -37,6 +37,16 @@ def open_fraction(value: float) -> float:
     return min(max(abs(float(value)), 0.0), 1.0)
 
 
+def fingers_open(value: float) -> float:
+    """How open the fingers are (0 closed .. 1 open) for a hand value of either kind: a thumb-first value keeps the
+    fingers open while only the thumb turns (down to INSPIRE_THUMB_FIRST), then they bend."""
+    v = open_fraction(value)
+    if float(value) >= 0:
+        return v
+    split = min(max(float(config.INSPIRE_THUMB_FIRST), 0.0), 0.99)
+    return min(v / split, 1.0) if split > 0 else v
+
+
 def angles_for(value: float):
     """Six register values for a hand value: an open fraction 0..1 (fingers and thumb together), or -1..0 for the
     same fraction closed "thumb first" (thumb_first()): from open down to INSPIRE_THUMB_FIRST only the thumb rotation

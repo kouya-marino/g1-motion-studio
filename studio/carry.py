@@ -7,6 +7,8 @@ from typing import Dict, Optional
 import numpy as np
 import pinocchio as pin
 
+from core.hands import fingers_open
+
 CLOSED = 0.5            # hand value (1 open .. 0 closed) below which a hand holds
 OPEN = 0.5              # above which it lets go
 ATTACH_DIST = 0.12      # m, palm centre to object centre (a surface grasp, a palm aimed higher for sag, the sag)
@@ -32,7 +34,8 @@ class Carry:
         e.g. the live view while no run drives the hands: nothing is picked up or let go)."""
         if self.pose is None:
             return None
-        hands = {s: (None if v is None else abs(float(v))) for s, v in (hands or {}).items()}   # < 0: thumb first
+        # the fingers decide (a thumb-first value turns only the thumb down to INSPIRE_THUMB_FIRST)
+        hands = {s: (None if v is None else fingers_open(v)) for s, v in (hands or {}).items()}
         if self.side is not None:
             h = hands.get(self.side)
             if h is not None and h > OPEN:

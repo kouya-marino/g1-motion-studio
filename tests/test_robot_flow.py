@@ -114,3 +114,32 @@ def test_player_runs_only_the_confirmed_file(app, monkeypatch):
     monkeypatch.setattr(player, "arm_server_active", lambda: False)
     assert player.main([path, "--expect-sha256", sha, "--dry-run"]) == 2
     assert built == []                                          # refused before DDS was touched
+
+
+def test_step_labels_can_be_hidden(app):
+    """Show step labels off: the 3D step points and hand paths stay, their text labels are not drawn."""
+    class Scene:
+        def __init__(self):
+            self.added = []
+
+        def _add(self, kind, name):
+            self.added.append((kind, name))
+            return SimpleNamespace(remove=lambda: None, on_click=lambda f: None)
+
+        def add_icosphere(self, name, **k):
+            return self._add("point", name)
+
+        def add_label(self, name, text, **k):
+            return self._add("label", name)
+
+        def add_spline_catmull_rom(self, name, *a, **k):
+            return self._add("path", name)
+    sc = Scene()
+    app.server, app.sel, app._seq_nodes = SimpleNamespace(scene=sc), None, []
+    app.show_labels = SimpleNamespace(value=True)
+    app._redraw_blocks()
+    assert {k for k, _ in sc.added} == {"point", "label", "path"}
+    sc.added.clear()
+    app.show_labels.value = False
+    app._redraw_blocks()
+    assert {k for k, _ in sc.added} == {"point", "path"}

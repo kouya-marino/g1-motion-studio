@@ -171,3 +171,21 @@ def test_a_slow_run_has_no_lag(tmp_path):
     t = run_report.tracking(run)
     assert t["lag_ms"] is None and t["lag_note"] == "too slow to measure"
     assert t["steady_offset_deg"] is not None
+
+
+def test_the_thumb_turning_at_the_pre_grasp_is_not_the_grasp():
+    """Thumb first: the pre-grasp lowers the hand value to INSPIRE_THUMB_FIRST (only the thumb turns, fingers open);
+    the grasp moment is the step that closes the fingers."""
+    split = config.INSPIRE_THUMB_FIRST
+
+    def step(name, h0, h1, thumb):
+        return {"name": name, "arm": "right", "hand_start": {"left": 1.0, "right": h0},
+                "hand_end": {"left": 1.0, "right": h1}, **({"thumb_first": ["right"]} if thumb else {})}
+    seq = {"steps": [step("0.0–1.5 s: above table (R)", 1.0, 1.0, False),
+                     step("1.5–3.0 s: pre-grasp (R)", 1.0, split, True),
+                     step("3.0–5.0 s: approach (R)", split, split, True),
+                     step("5.0–6.0 s: grasp (R)", split, 0.0, True)]}
+    run = {"events": [(10.0 + k, "step", f"{k + 1} ...") for k in range(4)], "t": np.array([10.0, 20.0])}
+    assert run_report.grasp_moment(run, seq) == (13.0, "right")
+    seq["steps"][1]["thumb_first"] = []                     # an ordinary step closing to 0.5 does count
+    assert run_report.grasp_moment(run, seq) == (11.0, "right")
