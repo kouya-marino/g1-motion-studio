@@ -22,7 +22,7 @@ the checks. Check a file first with `python tools/check_sequence.py FILE`.)
 ## (b) Pick accuracy, ~45 min
 Per trial (10 trials, e.g. 3 bottle right, 3 bottle left, 2 chips right, 2 chips left), speed 0.5 (0.25 for the
 first trial of a new kind, STOP ready). Build tab: **After the grasp = put it back** (the object ends on the table;
-no handling between trials), Sag compensation: chips 5 cm, bottle 0 (the defaults).
+no handling between trials), Sag compensation: chips 3 cm, bottle 0 (the defaults).
 1. Put the object on the table. Measure with a tape: its centre **forward from the table's near edge** and
    **left (+) / right (-) of the robot's centre line**, and the table height. Write them in `picks.csv`.
 2. Editor, Build tab: Table on, the same height and *Near edge from waist*; Target = the object, at

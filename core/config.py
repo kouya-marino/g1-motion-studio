@@ -122,7 +122,8 @@ PICK_TURN_RAISE = 0.10                 # m, a pick whose joint pre-grasp would d
                                        # this far above the "above table" spot first ("turn hand")
 # Sag compensation (Plan pick aims this much higher), per target kind, in cm. The arms hang 5-6 cm below their
 # command at a reach on the table (measured 2026-12-01); a palm-down chips grasp would press the hand on the table.
-PICK_SAG_COMPENSATION_CM = {"chips": 5.0}
+# 3 cm for chips (11 picks on 2026-12-02): the palm closes ~1.5 cm above the bag's centre, pressing lightly into its top.
+PICK_SAG_COMPENSATION_CM = {"chips": 3.0}
 
 # Relaxed rest posture for the IK null-space pull: the G1's arm-server idle pose
 # (humanoid-g1 upper_body/arm_positions.py IdlePosition), mirrored between arms. VERIFY in preview.

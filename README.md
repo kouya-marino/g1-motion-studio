@@ -226,7 +226,7 @@ the way it came (back out, turn back, back above table), so the hand ends open w
 return to the start is the pick's first move backwards (with the hand closed the return passes the hip or the
 table's near edge and the dry run may refuse it); **hold** keeps holding after the lift. **Sag compensation (cm)**
 makes Plan pick aim higher: the arms hang 5-6 cm below their command at a reach on the table (measured), so a
-palm-down chips grasp is aimed 5 cm higher by default (`PICK_SAG_COMPENSATION_CM`; 0 for the other targets).
+palm-down chips grasp is aimed 3 cm higher by default, so the palm presses lightly on the bag (`PICK_SAG_COMPENSATION_CM`; 0 for the other targets).
 A pre-grasp joint move that would dip into the table (a joint move is straight in the joints, not for the hand)
 gets a **turn hand** step: the hand turns to the grasp orientation `PICK_TURN_RAISE` above the "above table" spot.
 
